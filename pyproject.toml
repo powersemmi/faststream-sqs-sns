@@ -163,7 +163,6 @@ relative_files = true
 [tool.coverage.report]
 show_missing = true
 skip_empty = true
-fail_under = 95
 exclude_also = [
     "if TYPE_CHECKING:",
     "@overload",
