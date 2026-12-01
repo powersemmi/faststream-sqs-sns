@@ -1,0 +1,124 @@
+site_name: faststream-sqs-sns
+site_description: An Amazon SQS broker with SNS fan-out publishing for FastStream, maintained by the community.
+site_url: https://powersemmi.github.io/faststream-sqs-sns/
+site_author: faststream-sqs-sns contributors
+copyright: Apache License 2.0
+
+docs_dir: docs
+
+watch:
+  - docs
+  - docs_src
+  - ../faststream_sqs_sns
+
+repo_name: powersemmi/faststream-sqs-sns
+repo_url: https://github.com/powersemmi/faststream-sqs-sns
+edit_uri: https://github.com/powersemmi/faststream-sqs-sns/tree/main/docs/docs
+
+validation:
+  anchors: warn
+  unrecognized_links: warn
+
+theme:
+  name: material
+  font:
+    text: Roboto
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  icon:
+    repo: fontawesome/brands/github
+    edit: material/pencil-circle-outline
+  features:
+    - search.suggest
+    - search.highlight
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.tracking
+    - navigation.prune
+    - navigation.top
+    - navigation.footer
+    - content.tabs.link
+    - content.code.copy
+    - content.code.annotate
+    - content.action.edit
+
+plugins:
+  - search:
+      separator: '[\s\-,:!=\[\]()"`/]+|\.(?!\d)|&[lg]t;|(?!\b)(?=[A-Z][a-z])'
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          options:
+            docstring_style: google
+            filters:
+              - "!^_"
+            show_root_heading: true
+            show_if_no_docstring: true
+            members_order: source
+            separate_signature: true
+            unwrap_annotated: true
+            merge_init_into_class: true
+            docstring_section_style: spacy
+            signature_crossrefs: true
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            show_signature_annotations: true
+
+markdown_extensions:
+  - toc:
+      permalink: "#"
+      permalink_title: Anchor link to this section for reference
+      toc_depth: 3
+  - extra
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.tabbed:
+      alternate_style: true
+  - attr_list
+  - md_in_html
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/powersemmi/faststream-sqs-sns
+      name: faststream-sqs-sns on GitHub
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - getting-started.md
+      - Choosing a backend: choosing-a-backend.md
+      - LocalStack and credentials: localstack-and-credentials.md
+  - Guide:
+      - Queues and topics: queues-and-topics.md
+      - Declaring resources: declaring-resources.md
+      - Publishing: publishing.md
+      - Consuming: consuming.md
+      - Visibility and flow control: visibility-and-flow-control.md
+      - FIFO queues: fifo-queues.md
+      - Replies: replies.md
+      - Routers: routers.md
+      - Testing: testing.md
+  - Integrations:
+      - FastAPI: fastapi.md
+      - Observability: observability.md
+      - AsyncAPI: asyncapi.md
+  - API reference: api.md

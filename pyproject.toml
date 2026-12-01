@@ -1,0 +1,171 @@
+[build-system]
+requires = ["uv_build>=0.9.2,<0.14.0"]
+build-backend = "uv_build"
+
+[project]
+name = "faststream-sqs-sns"
+version = "0.1.0"
+description = "Amazon SQS broker with SNS fan-out publishing for FastStream"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+keywords = ["faststream", "aws", "sqs", "sns", "asyncio", "messaging"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Distributed Computing",
+    "Typing :: Typed",
+]
+dependencies = [
+    # broker-author internals (`faststream._internal`) are stable within a minor line;
+    # 0.7.8 stops subscribers concurrently, which bounds `stop()` by one graceful timeout
+    "faststream>=0.7.8,<0.8",
+]
+
+[project.optional-dependencies]
+# capo and zapros break their API on minor releases: each is pinned to one minor line
+capo = [
+    "capo-sqs>=0.19,<0.20",
+    "capo-sns>=0.20,<0.21",
+    "zapros>=0.27,<0.28",
+]
+aiobotocore = ["aiobotocore>=3.10,<4"]
+otel = ["faststream[otel]>=0.7.8,<0.8"]
+prometheus = ["faststream[prometheus]>=0.7.8,<0.8"]
+cli = ["faststream[cli]>=0.7.8,<0.8"]
+
+[project.urls]
+Homepage = "https://github.com/powersemmi/faststream-sqs-sns"
+Source = "https://github.com/powersemmi/faststream-sqs-sns"
+Tracker = "https://github.com/powersemmi/faststream-sqs-sns/issues"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "faststream_sqs_sns"
+
+[dependency-groups]
+lint = [
+    "ruff==0.17.2",
+    "mypy==2.4.0",
+    "codespell==2.4.3",
+    "types-aiobotocore-sqs>=3.10",
+    "types-aiobotocore-sns>=3.10",
+    # the workflows: actionlint runs shellcheck over the `run:` scripts
+    "actionlint-py==1.7.12.25",
+    "shellcheck-py==0.11.0.1",
+    "zizmor==1.31.1; python_version >= '3.11'",
+]
+testing = [
+    "faststream-sqs-sns[capo,aiobotocore]",
+    "dirty-equals==0.11",
+    "httpx==0.28.1",
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.1",
+    "pytest-timeout>=2.4.0",
+    "fastapi>=0.115",
+    "pydantic-settings>=2.0.0,<3.0.0",
+    "opentelemetry-sdk>=1.24.0,<2.0.0",
+    "prometheus-client>=0.20.0,<0.30.0",
+    "pytest-cov==7.1.0",
+]
+docs = [
+    # the site is built on a current Python; the plugins need 3.11 or newer
+    "mkdocs==1.6.1; python_version >= '3.11'",
+    "mkdocs-material==9.7.7; python_version >= '3.11'",
+    "mkdocstrings[python]==1.0.8; python_version >= '3.11'",
+    "mkdocstrings-python==2.0.10; python_version >= '3.11'",
+    "mkdocs-autorefs==1.4.5; python_version >= '3.11'",
+    # 12.x needs mkdocstrings 1.0.8 or newer (`Highlight.__init__() missing md` before it)
+    "pymdown-extensions==12.3; python_version >= '3.11'",
+    "markdown==3.10.3; python_version >= '3.11'",
+]
+dev = [
+    { include-group = "lint" },
+    { include-group = "testing" },
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.mypy]
+files = ["faststream_sqs_sns", "tests", "docs/docs_src"]
+strict = true
+python_version = "3.10"
+strict_bytes = true
+local_partial_types = true
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]
+disallow_untyped_defs = true
+no_implicit_optional = true
+check_untyped_defs = true
+warn_return_any = true
+show_error_codes = true
+warn_unused_ignores = true
+disallow_incomplete_defs = true
+disallow_untyped_decorators = true
+disallow_any_unimported = false
+enable_error_code = [
+    "exhaustive-match",
+    "ignore-without-code",
+    "possibly-undefined",
+    "redundant-expr",
+    "truthy-bool",
+    "truthy-iterable",
+    "unused-awaitable",
+]
+
+[[tool.mypy.overrides]]
+# Cross-broker testcases hold the broker as `Any`: each broker spells
+# `subscriber()` differently, so its decorator cannot be typed there.
+module = [
+    "tests.asyncapi.base.*",
+    "tests.opentelemetry.basic",
+    "tests.prometheus.basic",
+    "tests.brokers.base.*",
+]
+disallow_untyped_decorators = false
+
+[[tool.mypy.overrides]]
+# AsyncAPI tests declare handlers only for their signature: the body never runs.
+module = ["tests.asyncapi.*"]
+disable_error_code = ["empty-body"]
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+timeout = 30
+timeout_func_only = true
+addopts = "--strict-markers --strict-config -q -m 'not aws'"
+xfail_strict = true
+testpaths = ["tests"]
+markers = [
+    "aws: live test against LocalStack",
+    "connected",
+    "slow",
+    "all",
+]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.coverage.run]
+branch = true
+source = ["faststream_sqs_sns"]
+# the CI jobs combine their data files, each written from its own checkout
+relative_files = true
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+fail_under = 95
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "@overload",
+    "raise NotImplementedError",
+]
