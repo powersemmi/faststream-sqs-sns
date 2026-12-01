@@ -28,6 +28,7 @@ from faststream_sqs_sns._transport import (
     OutgoingBatchEntry,
     OutgoingMessage,
     ReceivedMessage,
+    SettleEntry,
     Transport,
 )
 from faststream_sqs_sns.annotations import SqsBatchMessage
@@ -257,6 +258,34 @@ async def test_publish_batch_of_25_keeps_order(queue: str, raw: Transport) -> No
     by_id = {m.message_id: m.body for m in received}
     # the id at index i is the id of the message with body i
     assert [by_id[i] for i in ids] == bodies
+
+
+async def test_fifo_publish_batch_keeps_the_group_order(
+    queue: str, raw: Transport
+) -> None:
+    # More than one SendMessageBatch call: their order is the group's order only when the
+    # calls go out one after another.
+    name = queue + ".fifo"
+    url = await raw.create_queue(
+        name, {"FifoQueue": "true", "ContentBasedDeduplication": "true"}
+    )
+    bodies = [f"m{i:02}" for i in range(25)]
+    async with connected(make_broker()) as broker:
+        await broker.publish_batch(*bodies, destination=name, message_group_id="g")
+
+    got: list[str] = []
+    for _ in range(12):
+        # a FIFO group yields more only once what is in flight is deleted
+        received = await raw.receive_message(url, max_messages=10, wait_time=1)
+        got.extend(m.body for m in received)
+        if received:
+            await raw.delete_message_batch(
+                url,
+                [SettleEntry(str(i), m.receipt_handle) for i, m in enumerate(received)],
+            )
+        if len(got) >= len(bodies):
+            break
+    assert got == bodies
 
 
 async def test_batch_with_failed_entries_raises_with_indexes(

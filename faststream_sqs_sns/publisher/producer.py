@@ -137,13 +137,13 @@ class SqsProducer(ProducerProto["SqsPublishCommand"]):
         messages = await self.build_messages(cmd, target)
         entries = [OutgoingBatchEntry(str(i), m) for i, m in enumerate(messages)]
         with _deadline(cmd.timeout):
-            results = await asyncio.gather(
-                *(
-                    self._send_batch(
-                        resolver, target, entries[start : start + MAX_ENTRIES]
-                    )
+            results = await self._send_chunks(
+                resolver,
+                target,
+                [
+                    entries[start : start + MAX_ENTRIES]
                     for start in range(0, len(entries), MAX_ENTRIES)
-                )
+                ],
             )
         ids: list[str | None] = [None] * len(entries)
         failures: list[BatchFailure] = []
@@ -155,6 +155,21 @@ class SqsProducer(ProducerProto["SqsPublishCommand"]):
             failures.sort(key=lambda f: int(f.id))
             raise BatchPublishError(ids, failures)
         return [i or "" for i in ids]
+
+    async def _send_chunks(
+        self,
+        resolver: "Resolver",
+        target: Destination,
+        chunks: "Sequence[Sequence[OutgoingBatchEntry]]",
+    ) -> "list[BatchResult]":
+        if target.fifo:
+            # A FIFO queue or topic keeps the order of the calls, not of calls in flight
+            # together: one chunk goes out after the other, so the batch keeps its order.
+            return [await self._send_batch(resolver, target, c) for c in chunks]
+        # A standard queue keeps no order: the chunks go out together.
+        return list(
+            await asyncio.gather(*(self._send_batch(resolver, target, c) for c in chunks))
+        )
 
     async def _send_one(  # ruff: ignore[no-self-use]
         self, resolver: "Resolver", target: Destination, message: OutgoingMessage

@@ -163,3 +163,43 @@ async def test_command_from_a_plain_command_and_repr() -> None:
     ):
         assert part in text
     assert "reply_to='r'" in text
+
+
+class Overlap(Recording):
+    """Counts the batch calls in flight at once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_flight = 0
+        self.peak = 0
+
+    async def send_message_batch(
+        self, url: str, entries: Sequence[OutgoingBatchEntry]
+    ) -> BatchResult:
+        self.in_flight += 1
+        self.peak = max(self.peak, self.in_flight)
+        await asyncio.sleep(0.01)
+        self.in_flight -= 1
+        return await super().send_message_batch(url, entries)
+
+
+@pytest.mark.parametrize(
+    ("queue", "peak"),
+    (
+        # a standard queue keeps no order: the chunks go out together
+        ("orders", 3),
+        # a FIFO queue keeps the order of the calls: one chunk after another
+        ("orders.fifo", 1),
+    ),
+)
+async def test_fifo_chunks_go_out_in_order(queue: str, peak: int) -> None:
+    transport = Overlap()
+    producer = SqsProducer()
+    producer.connect(Resolver(transport, account_id=None), serializer=None)
+
+    await producer.publish_batch(
+        cmd(*range(25), destination=queue, message_group_id="g", deduplication_id="d")
+    )
+
+    assert transport.peak == peak
+    assert [c[2] for c in transport.calls] == [10, 10, 5]
