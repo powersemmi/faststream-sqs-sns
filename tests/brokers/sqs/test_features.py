@@ -291,8 +291,30 @@ async def test_batch_subscriber(queue: str) -> None:
         await tb.publish_batch(*"bcdefghijklm", destination=queue)
 
     assert got[0] == (["a"], [1], [None])
-    # one receive brings back at most 10 messages
-    assert [len(body) for body, _, _ in got[1:]] == [10, 2]
+    # One receive brings back at most 10 messages. A standard queue keeps no order, so only
+    # the sizes of the batches are certain, not which comes first.
+    assert sorted(len(body) for body, _, _ in got[1:]) == [2, 10]
+    assert sorted(m for body, _, _ in got[1:] for m in body) == list("bcdefghijklm")
+
+
+async def test_fifo_batch_keeps_the_order_across_chunks(queue: str) -> None:
+    br = broker()
+    got: list[str] = []
+
+    @br.subscriber(
+        SqsQueue(queue + ".fifo", attributes={"ContentBasedDeduplication": "true"}),
+        batch=True,
+    )
+    async def h(body: list[str]) -> None:
+        got.extend(body)
+
+    messages = [f"m{i:02}" for i in range(25)]
+    async with TestSqsBroker(br) as tb:
+        await tb.publish_batch(
+            *messages, destination=queue + ".fifo", message_group_id="g"
+        )
+
+    assert got == messages
 
 
 async def test_batch_ignores_max_workers(queue: str) -> None:

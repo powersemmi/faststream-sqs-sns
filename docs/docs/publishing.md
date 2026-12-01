@@ -55,8 +55,9 @@ A message may be up to 1 MiB with its attributes on SQS and 256 KiB on SNS.
 
 ## Batches
 
-`publish_batch` sends the messages in chunks of 10, and the chunks go out concurrently. It
-returns the ids in the order of the messages.
+`publish_batch` sends the messages in chunks of 10. To a standard queue or topic the chunks go
+out concurrently. To a FIFO queue or topic they go out one after another, so a message group
+keeps the order of the call. It returns the ids in the order of the messages.
 
 When the service refuses some entries, `publish_batch` finishes every chunk and then raises
 `BatchPublishError`. Its `message_ids` list holds the id of each sent message and `None` for each

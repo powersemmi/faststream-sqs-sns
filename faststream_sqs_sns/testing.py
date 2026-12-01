@@ -291,6 +291,17 @@ class InMemoryProducer(SqsProducer):
         await self._deliver(target, [e.message for e in entries], ids)
         return BatchResult({e.id: i for e, i in zip(entries, ids, strict=True)}, [])
 
+    @override
+    async def _send_chunks(
+        self,
+        resolver: "Resolver",
+        target: "Destination",
+        chunks: Sequence[Sequence[OutgoingBatchEntry]],
+    ) -> list[BatchResult]:
+        # One chunk after another, whatever the destination: a run of the test is
+        # deterministic, and this order is one SQS may produce too.
+        return [await self._send_batch(resolver, target, c) for c in chunks]
+
     async def _deliver(
         self,
         target: "Destination",
