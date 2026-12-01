@@ -54,8 +54,8 @@ module-name = "faststream_sqs_sns"
 
 [dependency-groups]
 lint = [
-    "ruff==0.17.2",
-    "mypy==2.4.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
     "codespell==2.4.3",
     "types-aiobotocore-sqs>=3.10",
     "types-aiobotocore-sns>=3.10",
@@ -68,8 +68,8 @@ testing = [
     "faststream-sqs-sns[capo,aiobotocore]",
     "dirty-equals==0.11",
     "httpx==0.28.1",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.1",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "pytest-timeout>=2.4.0",
     "fastapi>=0.115",
     "pydantic-settings>=2.0.0,<3.0.0",
