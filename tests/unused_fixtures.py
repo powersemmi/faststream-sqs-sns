@@ -3,7 +3,7 @@
 import ast
 import inspect
 import textwrap
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -35,11 +35,19 @@ def _never_requested(session: pytest.Session) -> list[str]:
 
     return sorted(
         f"{fixturedef.argname} @ {_location(fixturedef.func)}"
-        for fixturedefs in session._fixturemanager._arg2fixturedefs.values()
-        for fixturedef in fixturedefs
+        for fixturedef in _all_fixture_defs(session)
         if fixturedef not in used
         and TESTS_ROOT in Path(inspect.getfile(fixturedef.func)).parents
     )
+
+
+def _all_fixture_defs(session: pytest.Session) -> Iterable[Any]:
+    # pytest 9.2 replaced the `_arg2fixturedefs` table with `_get_all_fixture_defs()`; both
+    # are private, so each is used where it exists
+    manager: Any = session._fixturemanager
+    if (get_all := getattr(manager, "_get_all_fixture_defs", None)) is not None:
+        return list(get_all())
+    return [d for defs in manager._arg2fixturedefs.values() for d in defs]
 
 
 def _requested_not_read(session: pytest.Session) -> list[str]:
