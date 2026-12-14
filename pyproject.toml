@@ -67,7 +67,7 @@ lint = [
 testing = [
     "faststream-sqs-sns[capo,aiobotocore]",
     "dirty-equals==0.11",
-    "httpx==0.28.1",
+    "httpx==0.29.0",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-timeout>=2.4.0",
