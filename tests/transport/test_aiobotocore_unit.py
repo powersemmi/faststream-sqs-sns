@@ -232,11 +232,21 @@ async def test_every_operation_maps_errors(transport: AiobotocoreTransport) -> N
             await coro
 
     boom_sns = modeled(transport._sns, "NotFoundException")
-    for name in ("create_topic", "list_topics", "subscribe", "publish", "publish_batch"):
+    for name in (
+        "create_topic",
+        "list_topics",
+        "subscribe",
+        "get_subscription_attributes",
+        "set_subscription_attributes",
+        "publish",
+        "publish_batch",
+    ):
         setattr(transport._sns, name, AsyncMock(side_effect=boom_sns))
     sns_calls = (
         transport.create_topic("t", {}),
-        transport.subscribe_queue(ARN, "arn:q"),
+        transport.subscribe_queue(ARN, "arn:q", {}),
+        transport.get_subscription_attributes("s"),
+        transport.set_subscription_attribute("s", "FilterPolicy", "{}"),
         transport.publish(ARN, msg),
         transport.publish_batch(ARN, [entry]),
     )
@@ -588,7 +598,10 @@ async def test_topic_shapes(transport: AiobotocoreTransport) -> None:
     await transport.create_topic("t", {"FifoTopic": "true"})
     sns.create_topic.assert_awaited_with(Name="t", Attributes={"FifoTopic": "true"})
 
-    assert await transport.subscribe_queue(ARN, "arn:q") == ARN + ":sub"
+    assert (
+        await transport.subscribe_queue(ARN, "arn:q", {"RawMessageDelivery": "true"})
+        == ARN + ":sub"
+    )
     sns.subscribe.assert_awaited_with(
         TopicArn=ARN,
         Protocol="sqs",
@@ -596,6 +609,24 @@ async def test_topic_shapes(transport: AiobotocoreTransport) -> None:
         Attributes={"RawMessageDelivery": "true"},
         ReturnSubscriptionArn=True,
     )
+    # no attributes: the key is not sent
+    await transport.subscribe_queue(ARN, "arn:q", {})
+    sns.subscribe.assert_awaited_with(
+        TopicArn=ARN, Protocol="sqs", Endpoint="arn:q", ReturnSubscriptionArn=True
+    )
+
+    sns.get_subscription_attributes = AsyncMock(
+        return_value={"Attributes": {"FilterPolicy": "{}"}}
+    )
+    sns.set_subscription_attributes = AsyncMock(return_value={})
+    assert await transport.get_subscription_attributes("s") == {"FilterPolicy": "{}"}
+    sns.get_subscription_attributes.assert_awaited_with(SubscriptionArn="s")
+    await transport.set_subscription_attribute("s", "FilterPolicy", "{}")
+    sns.set_subscription_attributes.assert_awaited_with(
+        SubscriptionArn="s", AttributeName="FilterPolicy", AttributeValue="{}"
+    )
+    sns.get_subscription_attributes = AsyncMock(return_value={})
+    assert await transport.get_subscription_attributes("s") == {}
 
     sent = await transport.publish(ARN, OutgoingMessage("b", ATTRS, group_id="g"))
     assert (sent.message_id, sent.sequence_number) == ("p1", "9")

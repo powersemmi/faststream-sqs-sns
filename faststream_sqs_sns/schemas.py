@@ -1,16 +1,21 @@
 """The resources a subscriber or publisher is bound to: queues, topics, redrive policies."""
 
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import KW_ONLY, dataclass, field, replace
+from typing import Any
 from urllib.parse import urlsplit
 
-from faststream._internal._compat import json_dumps
+from faststream._internal._compat import json_dumps, json_loads
 from faststream.exceptions import SetupError
 
 from faststream_sqs_sns import limits
+from faststream_sqs_sns._filter import FilterPolicyScope
 
 __all__ = (
+    "FilterPolicy",
+    "FilterPolicyScope",
     "RedrivePolicy",
     "SnsTopic",
     "SqsQueue",
@@ -307,3 +312,48 @@ class SnsTopic:
     def content_based_deduplication(self) -> bool:
         """Whether the declaration enables content-based deduplication."""
         return self.attributes.get("ContentBasedDeduplication") == "true"
+
+
+@dataclass(frozen=True, slots=True)
+class FilterPolicy:
+    """An SNS subscription filter policy: which messages of the topic reach the queue.
+
+    The policy is checked against the SNS constraints when it is built, and taken as JSON
+    at that moment: a later change of the mapping passed in changes nothing.
+
+    Attributes:
+        policy: the policy document in the SNS syntax, such as
+            ``{"kind": ["order"], "total": [{"numeric": [">", 100]}]}``.
+        scope: ``"MessageAttributes"`` (the SNS default) matches the message attributes,
+            that is the headers; ``"MessageBody"`` matches the keys of a JSON object body
+            and takes nested keys.
+
+    Raises:
+        SetupError: the policy breaks an SNS constraint.
+
+    Examples:
+        >>> @broker.subscriber(
+        ...     SqsQueue("large-orders", declare=True),
+        ...     topic=SnsTopic("events", declare=True),
+        ...     filter_policy=FilterPolicy(
+        ...         {"order": {"total": [{"numeric": [">", 1000]}]}}, scope="MessageBody"
+        ...     ),
+        ... )
+        ... async def large_orders(event: dict[str, dict[str, int]]) -> None: ...
+    """
+
+    policy: Mapping[str, Any] = field(hash=False)
+    _: KW_ONLY
+    scope: FilterPolicyScope = "MessageAttributes"
+    document: str = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        limits.validate_filter_policy(self.policy, self.scope)
+        # Compact and the same whether or not orjson is installed: the document is what
+        # the subscription is compared with and what the AsyncAPI description shows.
+        document = json.dumps(  # ruff: ignore[banned-api]
+            self.policy, separators=(",", ":"), ensure_ascii=False
+        )
+        object.__setattr__(self, "document", document)
+        # a copy of its own: what was validated is what is sent and matched
+        object.__setattr__(self, "policy", json_loads(document))

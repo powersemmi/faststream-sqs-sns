@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
 from faststream._internal.broker.registrator import Registrator
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from faststream._internal.types import BrokerMiddleware, CustomCallable
 
     from faststream_sqs_sns.publisher.usecase import SqsPublisher
-    from faststream_sqs_sns.schemas import SnsTopic, SqsQueue
+    from faststream_sqs_sns.schemas import FilterPolicy, SnsTopic, SqsQueue
     from faststream_sqs_sns.subscriber.settler import FlowControl
     from faststream_sqs_sns.subscriber.usecase import (
         SqsBatchSubscriber,
@@ -34,6 +34,7 @@ class SqsRegistrator(Registrator[Any, SqsBrokerConfig]):
         queue: "str | SqsQueue",
         *,
         topic: "str | SnsTopic | None" = None,
+        filter_policy: "FilterPolicy | Mapping[str, Any] | None" = None,
         batch: Literal[False] = False,
         flow_control: Optional["FlowControl"] = None,
         ack_policy: AckPolicy = EMPTY,
@@ -55,6 +56,7 @@ class SqsRegistrator(Registrator[Any, SqsBrokerConfig]):
         queue: "str | SqsQueue",
         *,
         topic: "str | SnsTopic | None" = None,
+        filter_policy: "FilterPolicy | Mapping[str, Any] | None" = None,
         batch: Literal[False] = False,
         flow_control: Optional["FlowControl"] = None,
         ack_policy: AckPolicy = EMPTY,
@@ -76,6 +78,7 @@ class SqsRegistrator(Registrator[Any, SqsBrokerConfig]):
         queue: "str | SqsQueue",
         *,
         topic: "str | SnsTopic | None" = None,
+        filter_policy: "FilterPolicy | Mapping[str, Any] | None" = None,
         batch: Literal[True],
         flow_control: Optional["FlowControl"] = None,
         ack_policy: AckPolicy = EMPTY,
@@ -97,6 +100,7 @@ class SqsRegistrator(Registrator[Any, SqsBrokerConfig]):
         queue: "str | SqsQueue",
         *,
         topic: "str | SnsTopic | None" = None,
+        filter_policy: "FilterPolicy | Mapping[str, Any] | None" = None,
         batch: bool = False,
         flow_control: Optional["FlowControl"] = None,
         ack_policy: AckPolicy = EMPTY,
@@ -118,6 +122,11 @@ class SqsRegistrator(Registrator[Any, SqsBrokerConfig]):
             topic: an SNS topic the queue is subscribed to. When the queue is declared, the
                 queue is subscribed to it with raw delivery (and the topic is created when
                 it is declared too); otherwise it documents where messages come from.
+            filter_policy: the SNS filter policy of that subscription, a ``FilterPolicy``
+                or a mapping matched on message attributes. The subscription carries it
+                when the queue is declared, and a changed or removed policy is applied to
+                an existing subscription at start; ``TestSqsBroker`` routes topic publishes
+                by it. Needs ``topic``.
             batch: hand the messages of each receive to the handler as one list.
             flow_control: polling, in-flight and settlement settings.
             ack_policy: when the message is settled; ``NACK_ON_ERROR`` by default.
@@ -135,6 +144,7 @@ class SqsRegistrator(Registrator[Any, SqsBrokerConfig]):
         subscriber = create_subscriber(
             queue=queue,
             topic=topic,
+            filter_policy=filter_policy,
             batch=batch,
             flow_control=flow_control,
             ack_policy=ack_policy,

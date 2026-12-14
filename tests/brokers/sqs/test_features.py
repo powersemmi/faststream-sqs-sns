@@ -11,6 +11,7 @@ from faststream.exceptions import FeatureNotSupportedException, SetupError
 
 from faststream_sqs_sns import (
     CapoSqsBroker,
+    FilterPolicy,
     SnsTopic,
     SqsBroker,
     SqsMessage,
@@ -373,3 +374,100 @@ async def test_topic_by_bare_name_in_process(queue: str) -> None:
         await tb.publisher(SnsTopic(queue + "-t")).publish("x")
 
     assert event.is_set()
+
+
+async def test_filter_policy_routes_a_topic_publish(queue: str) -> None:
+    br = broker()
+    orders, everything = MagicMock(), MagicMock()
+
+    @br.subscriber(queue + "-orders", topic=queue, filter_policy={"kind": ["order"]})
+    async def a(m: Any) -> None:
+        orders(m)
+
+    @br.subscriber(queue + "-all", topic=queue)
+    async def b(m: Any) -> None:
+        everything(m)
+
+    async with TestSqsBroker(br) as tb:
+        await tb.publish("o", SnsTopic(queue), headers={"kind": "order"})
+        await tb.publish("r", SnsTopic(queue), headers={"kind": "refund"})
+        await tb.publish("none", SnsTopic(queue))
+
+    orders.assert_called_once_with("o")
+    assert [c.args[0] for c in everything.call_args_list] == ["o", "r", "none"]
+
+
+async def test_filter_policy_on_the_body(queue: str) -> None:
+    br = broker()
+    seen = MagicMock()
+    policy = FilterPolicy(
+        {"order": {"total": [{"numeric": [">", 100]}]}}, scope="MessageBody"
+    )
+
+    @br.subscriber(queue + "-q", topic=queue, filter_policy=policy)
+    async def h(m: Any) -> None:
+        seen(m)
+
+    async with TestSqsBroker(br) as tb:
+        await tb.publish({"order": {"total": 50}}, SnsTopic(queue))
+        await tb.publish({"order": {"total": 150}}, SnsTopic(queue))
+        await tb.publish("not json", SnsTopic(queue))
+
+    seen.assert_called_once_with({"order": {"total": 150}})
+
+
+async def test_filter_policy_applies_to_topic_deliveries_only(queue: str) -> None:
+    br = broker()
+    seen = MagicMock()
+
+    @br.subscriber(queue, topic=queue + "-t", filter_policy={"kind": ["order"]})
+    async def h(m: Any) -> None:
+        seen(m)
+
+    async with TestSqsBroker(br) as tb:
+        # a send to the queue itself never passes through the subscription
+        await tb.publish("direct", queue)
+
+    seen.assert_called_once_with("direct")
+
+
+async def test_filter_policy_on_number_headers(queue: str) -> None:
+    br = broker()
+    seen: list[Any] = []
+
+    @br.subscriber(
+        queue + "-q", topic=queue, filter_policy={"n": [{"numeric": [">=", 2]}]}
+    )
+    async def h(m: Any) -> None:
+        seen.append(m)
+
+    async with TestSqsBroker(br) as tb:
+        for n in range(4):
+            await tb.publish(n, SnsTopic(queue), headers={"n": n})
+
+    assert seen == [2, 3]
+
+
+async def test_filter_policy_needs_a_topic(queue: str) -> None:
+    with pytest.raises(SetupError, match="topic"):
+        broker().subscriber(queue, filter_policy={"kind": ["order"]})
+
+
+async def test_filter_policy_refused_by_sns_is_a_setup_error(queue: str) -> None:
+    with pytest.raises(SetupError):
+        broker().subscriber(queue, topic=queue, filter_policy={"a": {"b": ["c"]}})
+
+
+async def test_one_queue_with_two_filter_policies_is_refused(queue: str) -> None:
+    br = broker()
+
+    @br.subscriber(queue, topic=queue + "-t", filter_policy={"kind": ["a"]})
+    async def a(m: Any) -> None: ...
+
+    @br.subscriber(queue, topic=queue + "-t", filter_policy={"kind": ["b"]})
+    async def b(m: Any) -> None: ...
+
+    async with TestSqsBroker(br) as tb:
+        # SNS keeps one subscription per queue and topic: one policy
+        with pytest.raises(SetupError, match="different filter policies"):
+            await tb.publish("x", SnsTopic(queue + "-t"), headers={"kind": "a"})

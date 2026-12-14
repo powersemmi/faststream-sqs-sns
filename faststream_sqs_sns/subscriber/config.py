@@ -8,7 +8,7 @@ from faststream._internal.constants import EMPTY
 from faststream.middlewares.acknowledgement.config import AckPolicy
 
 from faststream_sqs_sns.broker.config import SqsBrokerConfig
-from faststream_sqs_sns.schemas import SnsTopic, SqsQueue
+from faststream_sqs_sns.schemas import FilterPolicy, SnsTopic, SqsQueue
 
 from .settler import FlowControl
 
@@ -17,6 +17,7 @@ from .settler import FlowControl
 class SqsSubscriberSpecificationConfig(SubscriberSpecificationConfig):
     queue: SqsQueue
     topic: SnsTopic | None
+    filter_policy: FilterPolicy | None = None
 
 
 @dataclass(kw_only=True)
@@ -26,6 +27,7 @@ class SqsSubscriberConfig(SubscriberUsecaseConfig):
     queue: SqsQueue
     topic: SnsTopic | None
     flow_control: FlowControl
+    filter_policy: FilterPolicy | None = None
     max_workers: int = 1
 
     @property

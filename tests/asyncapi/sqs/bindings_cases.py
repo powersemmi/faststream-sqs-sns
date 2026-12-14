@@ -1,6 +1,6 @@
 from typing import Any
 
-from faststream_sqs_sns import RedrivePolicy, SnsTopic, SqsQueue, SqsRouter
+from faststream_sqs_sns import FilterPolicy, RedrivePolicy, SnsTopic, SqsQueue, SqsRouter
 from tests.asyncapi.sqs.broker import SpecBroker
 
 
@@ -209,6 +209,32 @@ class BindingCases:
         assert (
             channel["description"]
             == "Reads queue `orders`, subscribed to SNS topic `events`."
+        )
+
+    def test_subscriber_names_its_filter_policy_in_the_description(self) -> None:
+        broker = SpecBroker()
+
+        @broker.subscriber("orders", topic="events", filter_policy={"kind": ["order"]})
+        async def handle(body: str) -> None: ...
+
+        @broker.subscriber(
+            "totals",
+            topic="events",
+            filter_policy=FilterPolicy(
+                {"total": [{"numeric": [">", 100]}]}, scope="MessageBody"
+            ),
+        )
+        async def totals(body: str) -> None: ...
+
+        channels = self.get_schema(broker)["channels"]
+
+        assert channels["orders:Handle"]["description"] == (
+            "Reads queue `orders`, subscribed to SNS topic `events` with the filter "
+            'policy `{"kind":["order"]}` on message attributes.'
+        )
+        assert channels["totals:Totals"]["description"] == (
+            "Reads queue `totals`, subscribed to SNS topic `events` with the filter "
+            'policy `{"total":[{"numeric":[">",100]}]}` on the message body.'
         )
 
     def test_subscriber_topic_arn_is_named_by_its_topic_name(self) -> None:

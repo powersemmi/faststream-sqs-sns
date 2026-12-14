@@ -55,5 +55,38 @@ When the queue does not declare itself, `topic=` documents where its messages co
 what the [AsyncAPI](asyncapi.md) document shows and what the [test broker](testing.md) uses to
 fan a topic publish out to queues.
 
+## Filter policies
+
+A subscription filter policy lets SNS deliver only part of a topic to the queue. The messages
+the policy drops never reach the queue, so they cost no receive and no delete. A subscriber sets
+it with `filter_policy=` next to `topic=`:
+
+```python title="service.py"
+--8<-- "docs/docs_src/queues/filter_policy.py"
+```
+
+- A mapping is a policy on the message attributes, the SNS default. Headers travel as message
+  attributes: a `str` header is a `String` attribute, an `int` or a `float` a `Number`.
+- `FilterPolicy(policy, scope="MessageBody")` matches the keys of a JSON object body and takes
+  nested keys.
+- The policy syntax is the SNS one: exact values, `prefix`, `suffix`, `equals-ignore-case`,
+  `anything-but`, `numeric`, `exists`, `cidr`, `wildcard` and `$or`. See the
+  [SNS documentation](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html).
+- The policy is checked against the SNS constraints when the subscriber is created: five keys,
+  150 combinations, 256 KB, the numeric range and precision, no nesting on attributes, and the
+  form of each operator. A policy SNS would refuse raises `SetupError` before any call.
+- `filter_policy=` needs `topic=`. It filters what the topic delivers; a message sent to the
+  queue itself is not filtered.
+
+When the queue declares itself, the subscription is created with the policy in the same
+`Subscribe` call, so the queue never receives what the policy drops. A queue subscribed already
+is brought to the policy at start with `SetSubscriptionAttributes`: a changed policy or scope
+replaces the old one, and a subscriber without `filter_policy=` removes a policy an earlier
+version set. SNS takes up to 15 minutes to apply a changed policy everywhere.
+
+When the queue does not declare itself, the policy documents the subscription made elsewhere:
+the [test broker](testing.md) routes topic publishes by it and the [AsyncAPI](asyncapi.md)
+document names it.
+
 A queue subscribed to a topic without raw delivery receives the SNS JSON envelope. See
 [Consuming](consuming.md#the-sns-json-envelope).

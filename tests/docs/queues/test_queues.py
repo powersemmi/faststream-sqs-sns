@@ -1,6 +1,6 @@
 import pytest
 
-from docs.docs_src.queues import names, topics
+from docs.docs_src.queues import filter_policy, names, topics
 from faststream_sqs_sns import SnsTopic, SqsQueue
 from faststream_sqs_sns.testing import TestSqsBroker
 
@@ -25,6 +25,17 @@ async def test_a_topic_by_name_or_arn() -> None:
         await topics.publish_events()
 
         assert topics.audit.mock.call_count == 3
+
+
+@pytest.mark.asyncio()
+async def test_filter_policies_pick_messages_of_a_topic() -> None:
+    async with TestSqsBroker(filter_policy.broker):
+        await filter_policy.publish_events()
+
+        assert filter_policy.orders.mock.call_count == 2
+        filter_policy.large_orders.mock.assert_called_once_with({
+            "order": {"total": 5000}
+        })
 
 
 def test_the_queue_schema_reads_its_name() -> None:

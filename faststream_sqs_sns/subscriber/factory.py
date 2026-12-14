@@ -1,10 +1,11 @@
 import warnings
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from faststream._internal.endpoint.subscriber.call_item import CallsCollection
 from faststream.exceptions import SetupError
 
-from faststream_sqs_sns.schemas import SnsTopic, SqsQueue
+from faststream_sqs_sns.schemas import FilterPolicy, SnsTopic, SqsQueue
 
 from .config import SqsSubscriberConfig, SqsSubscriberSpecificationConfig
 from .settler import FlowControl
@@ -24,6 +25,7 @@ def create_subscriber(
     queue: str | SqsQueue,
     topic: str | SnsTopic | None,
     batch: bool,
+    filter_policy: FilterPolicy | Mapping[str, Any] | None = None,
     flow_control: FlowControl | None,
     # Subscriber args
     ack_policy: "AckPolicy",
@@ -37,6 +39,13 @@ def create_subscriber(
 ) -> SubscriberType:
     queue_ = queue if isinstance(queue, SqsQueue) else SqsQueue(queue)
     topic_ = topic if topic is None or isinstance(topic, SnsTopic) else SnsTopic(topic)
+    if filter_policy is None or isinstance(filter_policy, FilterPolicy):
+        filter_policy_ = filter_policy
+    else:
+        filter_policy_ = FilterPolicy(filter_policy)
+    if filter_policy_ is not None and topic_ is None:
+        msg = "filter_policy filters what a topic delivers: it needs topic"
+        raise SetupError(msg)
 
     if max_workers < 1:
         msg = "max_workers must be at least 1"
@@ -55,6 +64,7 @@ def create_subscriber(
     subscriber_config = SqsSubscriberConfig(
         queue=queue_,
         topic=topic_,
+        filter_policy=filter_policy_,
         flow_control=flow_control or FlowControl(),
         max_workers=max_workers,
         no_reply=no_reply,
@@ -65,6 +75,7 @@ def create_subscriber(
     specification_config = SqsSubscriberSpecificationConfig(
         queue=queue_,
         topic=topic_,
+        filter_policy=filter_policy_,
         title_=title_,
         description_=description_,
         include_in_schema=include_in_schema,

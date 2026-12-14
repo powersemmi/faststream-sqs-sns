@@ -23,6 +23,9 @@ The test broker routes the way SQS and SNS do:
 - A queue publish reaches one subscriber of that queue.
 - When several subscribers read one queue, they take the messages in turn.
 - A topic publish fans out to every queue whose subscriber names the topic with `topic=`.
+- A subscriber's `filter_policy=` decides, with SNS matching rules, which topic publishes reach
+  its queue. Subscribers of one queue that name one topic with different policies raise
+  `SetupError`, as only one subscription exists on SNS.
 - A subscriber read by `get_one()` or iteration keeps what is published until it is read.
 - A batch subscriber gets the messages the way one receive would bring them.
 - Ack, nack and reject are recorded on the message. Nothing is redelivered and the receive count

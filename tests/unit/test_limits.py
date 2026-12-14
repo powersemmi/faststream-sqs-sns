@@ -1,7 +1,9 @@
 import string
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 
 import pytest
+from faststream.exceptions import SetupError
 
 from faststream_sqs_sns import limits
 from faststream_sqs_sns._transport import OutgoingBatchEntry, OutgoingMessage
@@ -339,3 +341,351 @@ def test_fifo_topic_name() -> None:
     for bad in ("a", ".fifo", "x" * 252 + ".fifo"):
         with rejected("InvalidParameter"):
             limits.validate_topic_name(bad, fifo=True)
+
+
+def valid_policy(policy: Mapping[str, object], scope: str = "MessageAttributes") -> None:
+    limits.validate_filter_policy(policy, scope)
+
+
+def invalid_policy(
+    policy: Mapping[str, object], match: str, scope: str = "MessageAttributes"
+) -> None:
+    with pytest.raises(SetupError, match=match):
+        limits.validate_filter_policy(policy, scope)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    (
+        ("MAX_FILTER_POLICY_KEYS", 5),
+        ("MAX_FILTER_POLICY_COMBINATIONS", 150),
+        ("MAX_FILTER_POLICY_BYTES", 262_144),
+        ("MAX_FILTER_NUMERIC", 1_000_000_000),
+        ("MAX_FILTER_NUMERIC_DECIMALS", 5),
+        ("MAX_FILTER_WILDCARDS", 3),
+        ("MAX_FILTER_WILDCARD_COMPLEXITY", 100),
+    ),
+)
+def test_filter_constants(name: str, value: int) -> None:
+    assert getattr(limits, name) == value
+
+
+@pytest.mark.parametrize("scope", ("MessageAttributes", "MessageBody"))
+def test_filter_policy_scope_is_accepted(scope: str) -> None:
+    valid_policy({"k": ["a"]}, scope)
+
+
+@pytest.mark.parametrize("scope", ("", "messageattributes", "Body", "MessageBody "))
+def test_filter_policy_scope_is_refused(scope: str) -> None:
+    invalid_policy({"k": ["a"]}, "scope", scope)
+
+
+def test_filter_policy_is_not_empty() -> None:
+    invalid_policy({}, "filter_policy=None")
+
+
+def test_filter_policy_is_an_object() -> None:
+    with pytest.raises(SetupError, match="JSON object"):
+        limits.validate_filter_policy(["a"], "MessageAttributes")  # type: ignore[arg-type]
+
+
+def test_filter_policy_is_serializable() -> None:
+    invalid_policy({"k": [object()]}, "serializable")
+
+
+def test_filter_policy_key_limit() -> None:
+    valid_policy({f"k{i}": ["a"] for i in range(limits.MAX_FILTER_POLICY_KEYS)})
+    invalid_policy(
+        {f"k{i}": ["a"] for i in range(limits.MAX_FILTER_POLICY_KEYS + 1)}, "keys"
+    )
+
+
+def test_filter_policy_key_limit_counts_leaf_keys_when_nested() -> None:
+    nested = {"a": {f"k{i}": ["x"] for i in range(5)}}
+    valid_policy(nested, "MessageBody")
+    invalid_policy({"a": {f"k{i}": ["x"] for i in range(6)}}, "keys", "MessageBody")
+    # Two parents with three leaves each are six leaf keys.
+    invalid_policy(
+        {
+            "a": {f"k{i}": ["x"] for i in range(3)},
+            "b": {f"j{i}": ["x"] for i in range(3)},
+        },
+        "keys",
+        "MessageBody",
+    )
+
+
+def test_filter_policy_key_limit_counts_one_or_branch_at_a_time() -> None:
+    valid_policy({
+        "a": ["1"],
+        "b": ["1"],
+        "c": ["1"],
+        "$or": [{"d": ["1"], "e": ["1"]}, {"f": ["1"]}],
+    })
+    invalid_policy(
+        {
+            "a": ["1"],
+            "b": ["1"],
+            "c": ["1"],
+            "$or": [{"d": ["1"], "e": ["1"], "f": ["1"]}, {"g": ["1"]}],
+        },
+        "keys",
+    )
+
+
+def test_filter_policy_combination_limit() -> None:
+    valid_policy({"a": ["x"] * 10, "b": ["x"] * 15})
+    invalid_policy({"a": ["x"] * 10, "b": ["x"] * 15, "c": ["x", "y"]}, "combinations")
+    invalid_policy({"a": ["x"] * 151}, "combinations")
+    valid_policy({"a": ["x"] * 150})
+
+
+def test_filter_policy_combination_limit_multiplies_nesting_level() -> None:
+    # The AWS example: 4 values at level 3, 3 values at level 2 make 72.
+    aws_example = {
+        "a": {"b": {"c": ["1", "2", "3", "4"]}},
+        "d": {"e": ["1", "2", "3"]},
+    }
+    valid_policy(aws_example, "MessageBody")
+    # 5 values at level 3 and 5 at level 2 make 150 ...
+    valid_policy({"a": {"b": {"c": ["x"] * 5}}, "d": {"e": ["x"] * 5}}, "MessageBody")
+    # ... and 5 at level 3 with 6 at level 2 make 180.
+    invalid_policy(
+        {"a": {"b": {"c": ["x"] * 5}}, "d": {"e": ["x"] * 6}},
+        "combinations",
+        "MessageBody",
+    )
+
+
+def test_filter_policy_combination_limit_sums_or_branches() -> None:
+    # The AWS example makes 7.
+    policy = {
+        "source": ["aws.cloudwatch"],
+        "$or": [
+            {"metricName": ["CPUUtilization", "ReadLatency"]},
+            {
+                "metricType": ["MetricType"],
+                "$or": [{"metricId": [1234, 4321]}, {"spaceId": [1000, 2000, 3000]}],
+            },
+        ],
+    }
+    valid_policy(policy)
+    # 75 + 75 is 150, 76 + 75 is 151.
+    valid_policy({"$or": [{"a": ["x"] * 75}, {"b": ["x"] * 75}]})
+    invalid_policy({"$or": [{"a": ["x"] * 76}, {"b": ["x"] * 75}]}, "combinations")
+
+
+def test_filter_policy_combination_limit_of_nested_or_example() -> None:
+    # The AWS example makes 32 ((2 * 2 * 2) four times); two more values in `type` make 48.
+    policy = {
+        "$or": [{"metricName": ["a", "b"]}, {"namespace": ["c", "d"]}],
+        "detail": {
+            "scope": ["Service"],
+            "$or": [{"source": ["x"]}, {"type": ["y"]}],
+        },
+    }
+    valid_policy(policy, "MessageBody")
+
+
+def test_filter_policy_size_limit() -> None:
+    overhead = len('{"k":[""]}')
+    valid_policy({"k": ["a" * (limits.MAX_FILTER_POLICY_BYTES - overhead)]})
+    invalid_policy(
+        {"k": ["a" * (limits.MAX_FILTER_POLICY_BYTES - overhead + 1)]}, "bytes"
+    )
+
+
+def test_filter_policy_size_counts_utf8_bytes() -> None:
+    overhead = len('{"k":[""]}')
+    valid_policy({"k": ["\u00e9" * ((limits.MAX_FILTER_POLICY_BYTES - overhead) // 2)]})
+    invalid_policy(
+        {"k": ["\u00e9" * ((limits.MAX_FILTER_POLICY_BYTES - overhead) // 2 + 1)]},
+        "bytes",
+    )
+
+
+def test_filter_policy_attributes_scope_takes_no_nesting() -> None:
+    invalid_policy({"a": {"b": ["x"]}}, "nested")
+    valid_policy({"a": {"b": ["x"]}}, "MessageBody")
+
+
+def test_filter_policy_attributes_scope_takes_no_nesting_in_or_branch() -> None:
+    invalid_policy({"$or": [{"a": {"b": ["x"]}}, {"c": ["y"]}]}, "nested")
+
+
+def test_filter_policy_empty_nested_object_is_refused() -> None:
+    invalid_policy({"a": {}}, "at least one key", "MessageBody")
+
+
+@pytest.mark.parametrize("rules", ("a", 1, None, True))
+def test_filter_policy_values_are_arrays(rules: object) -> None:
+    invalid_policy({"k": rules}, "array")
+
+
+def test_filter_policy_array_is_not_empty() -> None:
+    invalid_policy({"k": []}, "not empty")
+
+
+@pytest.mark.parametrize(
+    "rule",
+    (
+        "a",
+        "",
+        1,
+        -1.5,
+        True,
+        False,
+        None,
+        {"prefix": "a"},
+        {"suffix": "a"},
+        {"equals-ignore-case": "A"},
+        {"exists": True},
+        {"exists": False},
+        {"wildcard": "a*"},
+        {"anything-but": "a"},
+        {"anything-but": 1},
+        {"anything-but": ["a", "b"]},
+        {"anything-but": [1, 2]},
+        {"anything-but": {"prefix": "a"}},
+        {"anything-but": {"suffix": "a"}},
+        {"anything-but": {"wildcard": "a*"}},
+        {"numeric": ["=", 1]},
+        {"numeric": ["<", 1]},
+        {"numeric": ["<=", 1]},
+        {"numeric": [">", 1]},
+        {"numeric": [">=", 1]},
+        {"numeric": [">", 1, "<", 2]},
+        {"numeric": [">=", 1, "<=", 2]},
+        {"numeric": [">", 1, "<=", 1.5]},
+        {"cidr": "10.0.0.0/24"},
+        {"cidr": "2001:db8::/32"},
+    ),
+)
+def test_filter_policy_rule_is_accepted(rule: object) -> None:
+    valid_policy({"k": [rule]}, "MessageBody")
+
+
+@pytest.mark.parametrize(
+    ("rule", "match"),
+    (
+        ([], "string, a number"),
+        ([1], "string, a number"),
+        ({}, "exactly one operator"),
+        ({"prefix": "a", "suffix": "b"}, "exactly one operator"),
+        ({"prefix": 1}, "prefix"),
+        ({"prefix": None}, "prefix"),
+        ({"suffix": ["a"]}, "suffix"),
+        ({"equals-ignore-case": 1}, "equals-ignore-case"),
+        ({"exists": "true"}, "exists"),
+        ({"exists": 1}, "exists"),
+        ({"wildcard": 1}, "wildcard"),
+        ({"wildcard": "*a*b*c*"}, "at most 3"),
+        ({"anything-but": []}, "at least one"),
+        ({"anything-but": [[1]]}, "strings or numbers"),
+        ({"anything-but": [True]}, "strings or numbers"),
+        ({"anything-but": [None]}, "strings or numbers"),
+        ({"anything-but": {}}, "one of"),
+        ({"anything-but": {"exists": True}}, "prefix, a suffix"),
+        ({"anything-but": {"prefix": 1}}, "prefix, a suffix"),
+        ({"anything-but": {"prefix": "a", "suffix": "b"}}, "one of"),
+        ({"anything-but": {"wildcard": 1}}, "wildcard"),
+        ({"numeric": []}, "numeric"),
+        ({"numeric": "="}, "numeric"),
+        ({"numeric": ["="]}, "numeric"),
+        ({"numeric": ["=", 1, "<"]}, "numeric"),
+        ({"numeric": ["=", 1, "<", 2, ">"]}, "numeric"),
+        ({"numeric": ["!=", 1]}, "unknown numeric operator"),
+        ({"numeric": [1, 1]}, "unknown numeric operator"),
+        ({"numeric": ["=", "1"]}, "a number"),
+        ({"numeric": ["=", True]}, "a number"),
+        ({"numeric": ["=", None]}, "a number"),
+        ({"numeric": ["=", float("inf")]}, "a number"),
+        ({"numeric": ["=", 1, "<", 2]}, "range"),
+        ({"numeric": ["<", 1, ">", 0]}, "range"),
+        ({"numeric": [">", 1, ">", 2]}, "range"),
+        ({"numeric": ["<", 1, "<", 2]}, "range"),
+        ({"numeric": [">", 2, "<", 1]}, "below its top"),
+        ({"numeric": [">", 1, "<", 1]}, "below its top"),
+        ({"numeric": [">=", 1, "<=", 1]}, "below its top"),
+        ({"cidr": 1}, "cidr"),
+        ({"cidr": "10.0.0.0"}, "cidr"),
+        ({"cidr": "10.0.0.0/33"}, "cidr"),
+        ({"cidr": "host/24"}, "cidr"),
+        ({"cidr": "10.0.0.1/24"}, "cidr"),
+        ({"regex": "a"}, "unknown operator"),
+        ({"Prefix": "a"}, "unknown operator"),
+    ),
+)
+def test_filter_policy_rule_is_refused(rule: object, match: str) -> None:
+    invalid_policy({"k": [rule]}, match, "MessageBody")
+
+
+def test_filter_policy_error_names_the_field() -> None:
+    invalid_policy({"a": ["x"], "b": [{"nope": 1}]}, r"policy\.b")
+    invalid_policy({"a": {"b": [{"nope": 1}]}}, r"policy\.a\.b", "MessageBody")
+    invalid_policy({"$or": [{"a": ["x"]}, {"b": []}]}, r"policy\.\$or\[1\]\.b")
+
+
+def test_filter_policy_numeric_range_limit() -> None:
+    valid_policy({
+        "k": [
+            {
+                "numeric": [
+                    ">=",
+                    -limits.MAX_FILTER_NUMERIC,
+                    "<=",
+                    limits.MAX_FILTER_NUMERIC,
+                ]
+            }
+        ]
+    })
+    invalid_policy({"k": [{"numeric": ["<", limits.MAX_FILTER_NUMERIC + 1]}]}, "within")
+    invalid_policy({"k": [{"numeric": [">", -limits.MAX_FILTER_NUMERIC - 1]}]}, "within")
+    invalid_policy({"k": [{"numeric": ["=", 1e12]}]}, "within")
+
+
+def test_filter_policy_numeric_decimal_limit() -> None:
+    valid_policy({"k": [{"numeric": ["=", 0.00001]}]})
+    valid_policy({"k": [{"numeric": ["=", 301.5]}]})
+    valid_policy({"k": [{"numeric": ["=", 1e3]}]})
+    invalid_policy({"k": [{"numeric": ["=", 0.000001]}]}, "decimal")
+    invalid_policy({"k": [{"numeric": ["=", 1.234567]}]}, "decimal")
+
+
+def test_filter_policy_wildcard_limit() -> None:
+    valid_policy({"k": [{"wildcard": "*a*b*"}]})
+    valid_policy({"k": [{"wildcard": "a\\*b\\*c\\*d\\*e"}]})
+    invalid_policy({"k": [{"wildcard": "*a*b*c*"}]}, "at most 3")
+    invalid_policy({"k": [{"anything-but": {"wildcard": "*a*b*c*"}}]}, "at most 3")
+
+
+def test_filter_policy_wildcard_complexity_limit() -> None:
+    # A field costs the points of its patterns times their number; three stars cost 9 points.
+    # Two such patterns cost 18 * 2 = 36; five fields of one would be 5 * 36 = 180.
+    one_field = {"wildcard": "*a*b*"}
+    valid_policy({"k": [one_field, one_field], "j": [one_field, one_field]})
+    invalid_policy(
+        {f"k{i}": [one_field, one_field] for i in range(3)},
+        "points",
+    )
+    # A single star is one point: 5 fields of 20 patterns cost 5 * 20 * 20 = 2000.
+    valid_policy({"k": [{"wildcard": f"*{i}"} for i in range(10)]})
+    invalid_policy({"k": [{"wildcard": f"*{i}"} for i in range(11)]}, "points")
+
+
+def test_filter_policy_or_is_a_group_of_objects() -> None:
+    valid_policy({"$or": [{"a": ["x"]}, {"b": ["y"]}]})
+    valid_policy({"s": ["x"], "$or": [{"a": ["x"]}, {"b": ["y"]}]})
+
+
+def test_filter_policy_lone_or_is_a_plain_field_and_fails_as_one() -> None:
+    invalid_policy({"$or": [{"a": ["x"]}]}, "at least two objects")
+    invalid_policy({"$or": [{"numeric": 123}, {"prefix": "abc"}]}, "numeric")
+
+
+def test_filter_policy_or_branch_is_not_empty() -> None:
+    invalid_policy({"$or": [{"a": ["x"]}, {}]}, "at least one key")
+
+
+def test_filter_policy_or_branches_are_checked() -> None:
+    invalid_policy({"$or": [{"a": ["x"]}, {"b": ["x", {"prefix": 1}]}]}, "prefix")

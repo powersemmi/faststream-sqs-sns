@@ -9,7 +9,13 @@ import pytest
 import pytest_asyncio
 from faststream.exceptions import SetupError
 
-from faststream_sqs_sns import RedrivePolicy, SnsTopic, SqsMessage, SqsQueue
+from faststream_sqs_sns import (
+    FilterPolicy,
+    RedrivePolicy,
+    SnsTopic,
+    SqsMessage,
+    SqsQueue,
+)
 from faststream_sqs_sns._transport import Transport
 from faststream_sqs_sns.exceptions import (
     QueueNotFoundError,
@@ -182,7 +188,7 @@ async def _topic_with_queue(raw: Transport, queue: str, topic: str) -> str:
     url = await raw.create_queue(queue, {})
     queue_arn = (await raw.get_queue_attributes(url, ["QueueArn"]))["QueueArn"]
     arn = await raw.create_topic(topic, {})
-    await raw.subscribe_queue(arn, queue_arn)
+    await raw.subscribe_queue(arn, queue_arn, {"RawMessageDelivery": "true"})
     return url
 
 
@@ -247,3 +253,95 @@ async def test_declared_queue_without_subscribers_still_serves_a_publisher(
         await asyncio.sleep(0)
     url = await raw.get_queue_url(queue)
     assert [m.body for m in await pull(raw, url, 1)] == ["p"]
+
+
+async def subscription_of(raw: Transport, queue: str, topic: str) -> dict[str, str]:
+    url = await raw.get_queue_url(queue)
+    queue_arn = (await raw.get_queue_attributes(url, ["QueueArn"]))["QueueArn"]
+    # no attributes: SNS returns the existing subscription as it is
+    arn = await raw.subscribe_queue(topic_arn_of(topic), queue_arn, {})
+    return await raw.get_subscription_attributes(arn)
+
+
+def filtered_broker(
+    queue: str, topic: str, policy: FilterPolicy | None, seen: list[bytes]
+) -> Any:
+    broker = make_broker()
+
+    @broker.subscriber(
+        SqsQueue(queue, declare=True, wait_time=1),
+        topic=SnsTopic(topic, declare=True),
+        filter_policy=policy,
+    )
+    async def h(msg: SqsMessage) -> None:
+        seen.append(msg.body)
+
+    return broker
+
+
+async def test_filter_policy_lets_only_matching_messages_through(queue: str) -> None:
+    topic = f"t-{queue}"
+    seen: list[bytes] = []
+    broker = filtered_broker(queue, topic, FilterPolicy({"kind": ["order"]}), seen)
+
+    async with running(broker):
+        await broker.publish("skipped", SnsTopic(topic), headers={"kind": "refund"})
+        await broker.publish("no-attribute", SnsTopic(topic))
+        await broker.publish("taken", SnsTopic(topic), headers={"kind": "order"})
+        await until(lambda: bool(seen))
+        # what SNS dropped never arrives after the match
+        await asyncio.sleep(1)
+
+    assert seen == [b"taken"]
+
+
+async def test_body_scope_filter(queue: str) -> None:
+    topic = f"t-{queue}"
+    seen: list[bytes] = []
+    policy = FilterPolicy(
+        {"order": {"total": [{"numeric": [">", 100]}]}}, scope="MessageBody"
+    )
+    broker = filtered_broker(queue, topic, policy, seen)
+
+    async with running(broker):
+        await broker.publish({"order": {"total": 50}}, SnsTopic(topic))
+        await broker.publish({"order": {"total": 150}}, SnsTopic(topic))
+        await until(lambda: bool(seen))
+        await asyncio.sleep(1)
+
+    assert seen == [b'{"order":{"total":150}}']
+
+
+async def test_a_restart_applies_a_changed_or_removed_policy(
+    queue: str, raw: Transport
+) -> None:
+    topic = f"t-{queue}"
+    seen: list[bytes] = []
+    first = FilterPolicy({"kind": ["order"]})
+    async with running(filtered_broker(queue, topic, first, seen)):
+        pass
+    attributes = await subscription_of(raw, queue, topic)
+    assert json.loads(attributes["FilterPolicy"]) == {"kind": ["order"]}
+    assert attributes["RawMessageDelivery"] == "true"
+
+    nested = FilterPolicy({"order": {"kind": ["refund"]}}, scope="MessageBody")
+    async with running(filtered_broker(queue, topic, nested, seen)):
+        pass
+    attributes = await subscription_of(raw, queue, topic)
+    assert json.loads(attributes["FilterPolicy"]) == {"order": {"kind": ["refund"]}}
+    assert attributes["FilterPolicyScope"] == "MessageBody"
+
+    broker = filtered_broker(queue, topic, None, seen)
+    async with running(broker):
+        attributes = await subscription_of(raw, queue, topic)
+        assert json.loads(attributes.get("FilterPolicy") or "{}") == {}
+        # no policy: every message arrives
+        await broker.publish("any", SnsTopic(topic))
+        await until(lambda: bool(seen))
+
+    assert seen == [b"any"]
+
+
+async def test_a_policy_sns_refuses_is_a_setup_error_before_any_call() -> None:
+    with pytest.raises(SetupError):
+        FilterPolicy({"a": {"b": ["c"]}})

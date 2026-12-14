@@ -230,7 +230,9 @@ async def test_topic_fan_out(transport: Transport, name: str) -> None:
 
     url = await transport.create_queue(name, {})
     queue_arn = (await transport.get_queue_attributes(url, ["QueueArn"]))["QueueArn"]
-    subscription = await transport.subscribe_queue(arn, queue_arn)
+    subscription = await transport.subscribe_queue(
+        arn, queue_arn, {"RawMessageDelivery": "true"}
+    )
     assert subscription.startswith(arn)
 
     sent = await transport.publish(arn, OutgoingMessage("t1", ATTRIBUTES))
@@ -248,6 +250,43 @@ async def test_topic_fan_out(transport: Transport, name: str) -> None:
     # raw delivery: the body and the attributes arrive as published
     assert dict(by_body["t1"].attributes) == ATTRIBUTES
     await delete_all(transport, url, got)
+
+
+async def test_subscription_attributes(transport: Transport, name: str) -> None:
+    arn = await transport.create_topic(name, {})
+    url = await transport.create_queue(name, {})
+    queue_arn = (await transport.get_queue_attributes(url, ["QueueArn"]))["QueueArn"]
+    policy = json.dumps({"kind": ["a"]})
+    wanted = {
+        "RawMessageDelivery": "true",
+        "FilterPolicy": policy,
+        "FilterPolicyScope": "MessageAttributes",
+    }
+    subscription = await transport.subscribe_queue(arn, queue_arn, wanted)
+    # the same attributes again: the same subscription
+    assert await transport.subscribe_queue(arn, queue_arn, wanted) == subscription
+
+    attributes = await transport.get_subscription_attributes(subscription)
+    assert attributes["RawMessageDelivery"] == "true"
+    assert json.loads(attributes["FilterPolicy"]) == {"kind": ["a"]}
+    assert attributes["FilterPolicyScope"] == "MessageAttributes"
+
+    # other attributes for the same endpoint: the service refuses
+    with pytest.raises(SqsServiceError) as e:
+        await transport.subscribe_queue(
+            arn, queue_arn, wanted | {"FilterPolicy": json.dumps({"kind": ["b"]})}
+        )
+    # aiobotocore reports the wire code, capo the name of the modeled error
+    assert e.value.code in {"InvalidParameter", "InvalidParameterException"}
+    assert "already exists" in str(e.value)
+    # no attributes at all: the existing subscription
+    assert await transport.subscribe_queue(arn, queue_arn, {}) == subscription
+
+    await transport.set_subscription_attribute(
+        subscription, "FilterPolicy", json.dumps({"kind": ["b"]})
+    )
+    attributes = await transport.get_subscription_attributes(subscription)
+    assert json.loads(attributes["FilterPolicy"]) == {"kind": ["b"]}
 
 
 async def test_fifo_topic(transport: Transport, name: str) -> None:

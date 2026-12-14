@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Optional, TypedDict, Union, cast, overload
 
 from fastapi.datastructures import Default
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
     from faststream_sqs_sns.broker.core import SqsBroker
     from faststream_sqs_sns.publisher.usecase import SqsPublisher
-    from faststream_sqs_sns.schemas import SnsTopic, SqsQueue
+    from faststream_sqs_sns.schemas import FilterPolicy, SnsTopic, SqsQueue
     from faststream_sqs_sns.subscriber.settler import FlowControl
     from faststream_sqs_sns.subscriber.usecase import (
         SqsBatchSubscriber,
@@ -129,6 +129,7 @@ class SqsRouterBase(StreamRouter[SqsRawMessage | SqsBatchRawMessage]):
         queue: "str | SqsQueue",
         *,
         topic: "str | SnsTopic | None" = None,
+        filter_policy: "FilterPolicy | Mapping[str, Any] | None" = None,
         batch: Literal[False] = False,
         flow_control: Optional["FlowControl"] = None,
         # broker arguments
@@ -160,6 +161,7 @@ class SqsRouterBase(StreamRouter[SqsRawMessage | SqsBatchRawMessage]):
         queue: "str | SqsQueue",
         *,
         topic: "str | SnsTopic | None" = None,
+        filter_policy: "FilterPolicy | Mapping[str, Any] | None" = None,
         batch: Literal[False] = False,
         flow_control: Optional["FlowControl"] = None,
         # broker arguments
@@ -191,6 +193,7 @@ class SqsRouterBase(StreamRouter[SqsRawMessage | SqsBatchRawMessage]):
         queue: "str | SqsQueue",
         *,
         topic: "str | SnsTopic | None" = None,
+        filter_policy: "FilterPolicy | Mapping[str, Any] | None" = None,
         batch: Literal[True],
         flow_control: Optional["FlowControl"] = None,
         # broker arguments
@@ -222,6 +225,7 @@ class SqsRouterBase(StreamRouter[SqsRawMessage | SqsBatchRawMessage]):
         queue: "str | SqsQueue",
         *,
         topic: "str | SnsTopic | None" = None,
+        filter_policy: "FilterPolicy | Mapping[str, Any] | None" = None,
         batch: bool = False,
         flow_control: Optional["FlowControl"] = None,
         # broker arguments
@@ -253,6 +257,7 @@ class SqsRouterBase(StreamRouter[SqsRawMessage | SqsBatchRawMessage]):
                 # to takes an `SqsQueue` as well.
                 queue,  # type: ignore[arg-type]
                 topic=topic,
+                filter_policy=filter_policy,
                 batch=batch,
                 flow_control=flow_control,
                 ack_policy=ack_policy,

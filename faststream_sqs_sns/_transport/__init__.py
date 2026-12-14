@@ -215,8 +215,24 @@ class Transport(Protocol):
         """ListTopics, every page."""
         ...
 
-    async def subscribe_queue(self, topic_arn: str, queue_arn: str) -> str:
-        """Subscribe a queue with raw delivery; returns the subscription ARN."""
+    async def subscribe_queue(
+        self, topic_arn: str, queue_arn: str, attributes: Mapping[str, str]
+    ) -> str:
+        """Subscribe, protocol ``sqs``; returns the subscription ARN, also of a pending one.
+
+        Empty ``attributes`` are left out of the request: the service then returns an
+        existing subscription of the queue whatever its attributes.
+        """
+        ...
+
+    async def get_subscription_attributes(self, subscription_arn: str) -> dict[str, str]:
+        """GetSubscriptionAttributes."""
+        ...
+
+    async def set_subscription_attribute(
+        self, subscription_arn: str, name: str, value: str
+    ) -> None:
+        """SetSubscriptionAttributes, one attribute per call as the service takes it."""
         ...
 
     async def publish(self, topic_arn: str, message: OutgoingMessage) -> SendResult:

@@ -1,9 +1,12 @@
 import json
+from dataclasses import FrozenInstanceError
+from typing import Any
 
 import pytest
 from faststream.exceptions import SetupError
 
 from faststream_sqs_sns.schemas import (
+    FilterPolicy,
     RedrivePolicy,
     SnsTopic,
     SqsQueue,
@@ -362,3 +365,44 @@ def test_malformed_arn_schema_is_a_setup_error() -> None:
         SqsQueue("arn:aws:sqs:eu-west-1:orders")
     with pytest.raises(SetupError):
         SnsTopic("arn:aws:sns:eu-west-1:events")
+
+
+def test_filter_policy_defaults_to_the_attributes_scope() -> None:
+    policy = FilterPolicy({"kind": ["a"]})
+    assert policy.scope == "MessageAttributes"
+    assert policy.document == '{"kind":["a"]}'
+
+
+def test_filter_policy_body_scope_takes_nested_keys() -> None:
+    policy = FilterPolicy({"order": {"kind": ["a"]}}, scope="MessageBody")
+    assert policy.scope == "MessageBody"
+
+
+def test_filter_policy_document_is_taken_at_construction() -> None:
+    raw: dict[str, Any] = {"kind": ["a"]}
+    policy = FilterPolicy(raw)
+    raw["kind"].append("b")
+    # what was validated is what is sent
+    assert policy.document == '{"kind":["a"]}'
+    assert policy.policy == {"kind": ["a"]}
+
+
+def test_filter_policy_is_frozen_and_hashable() -> None:
+    policy = FilterPolicy({"kind": ["a"]})
+    with pytest.raises(FrozenInstanceError):
+        policy.scope = "MessageBody"  # type: ignore[misc]
+    assert policy == FilterPolicy({"kind": ["a"]})
+    assert hash(policy) == hash(FilterPolicy({"kind": ["a"]}))
+
+
+@pytest.mark.parametrize(
+    ("policy", "scope"),
+    (
+        ({"order": {"kind": ["a"]}}, "MessageAttributes"),
+        ({"kind": ["a"]}, "Body"),
+        ({}, "MessageAttributes"),
+    ),
+)
+def test_filter_policy_violations_are_refused(policy: dict[str, Any], scope: str) -> None:
+    with pytest.raises(SetupError):
+        FilterPolicy(policy, scope=scope)  # type: ignore[arg-type]

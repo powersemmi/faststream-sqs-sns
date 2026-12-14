@@ -5,9 +5,17 @@ request the service would reject is rejected in tests too, with the same excepti
 the service's error code.
 """
 
+import json
+import math
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from decimal import Decimal
+from ipaddress import ip_network
+from typing import Any, Final
 
+from faststream.exceptions import SetupError
+
+from faststream_sqs_sns._filter import count_wildcards, or_branches
 from faststream_sqs_sns._transport import OutgoingBatchEntry, OutgoingMessage
 from faststream_sqs_sns.exceptions import SqsServiceError
 
@@ -16,6 +24,13 @@ __all__ = (
     "MAX_ATTRIBUTE_NAME",
     "MAX_BATCH_ENTRIES",
     "MAX_DELAY_SECONDS",
+    "MAX_FILTER_NUMERIC",
+    "MAX_FILTER_NUMERIC_DECIMALS",
+    "MAX_FILTER_POLICY_BYTES",
+    "MAX_FILTER_POLICY_COMBINATIONS",
+    "MAX_FILTER_POLICY_KEYS",
+    "MAX_FILTER_WILDCARDS",
+    "MAX_FILTER_WILDCARD_COMPLEXITY",
     "MAX_ID_LENGTH",
     "MAX_QUEUE_NAME",
     "MAX_SNS_MESSAGE_BYTES",
@@ -26,6 +41,7 @@ __all__ = (
     "message_size",
     "validate_attribute_name",
     "validate_batch",
+    "validate_filter_policy",
     "validate_message",
     "validate_queue_name",
     "validate_topic_name",
@@ -53,6 +69,18 @@ MAX_QUEUE_NAME = 80
 MAX_TOPIC_NAME = 256
 # https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-metadata.html
 MAX_ATTRIBUTE_NAME = 256
+
+# https://docs.aws.amazon.com/sns/latest/dg/subscription-filter-policy-constraints.html
+MAX_FILTER_POLICY_KEYS = 5
+MAX_FILTER_POLICY_COMBINATIONS = 150
+MAX_FILTER_POLICY_BYTES = 262_144
+# The numeric bounds are the documented ones. SNS may accept a wider range or more decimals,
+# but a policy kept within the documented limits behaves the same on every SNS deployment and
+# in the test broker, so a wider value is refused at setup rather than left to chance.
+MAX_FILTER_NUMERIC = 1_000_000_000
+MAX_FILTER_NUMERIC_DECIMALS = 5
+MAX_FILTER_WILDCARDS = 3
+MAX_FILTER_WILDCARD_COMPLEXITY = 100
 
 _FIFO_SUFFIX = ".fifo"
 _MAX_BATCH_ENTRY_ID = 80
@@ -266,3 +294,261 @@ def validate_queue_name(name: str, *, fifo: bool) -> None:
 def validate_topic_name(name: str, *, fifo: bool) -> None:
     """Reject a topic name the service does not accept; the suffix counts in the length."""
     _validate_name("topic", name, fifo=fifo, max_length=MAX_TOPIC_NAME, topic=True)
+
+
+_FILTER_SCOPES: Final = ("MessageAttributes", "MessageBody")
+_STRING_OPERATORS: Final = ("prefix", "suffix", "equals-ignore-case")
+_NUMERIC_OPERATORS: Final = ("=", "<", "<=", ">", ">=")
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _filter_error(path: str, problem: str) -> SetupError:
+    return SetupError(f"Invalid filter policy at {path}: {problem}")
+
+
+def validate_filter_policy(policy: Mapping[str, Any], scope: str) -> None:
+    """Reject a subscription filter policy SNS would refuse; run once at setup.
+
+    Args:
+        policy: the policy, as it is sent to SNS.
+        scope: `MessageAttributes` or `MessageBody`.
+
+    Raises:
+        SetupError: the policy breaks a constraint; the message names the field.
+    """
+    if scope not in _FILTER_SCOPES:
+        msg = f"Invalid filter policy scope {scope!r}: one of {', '.join(_FILTER_SCOPES)}"
+        raise SetupError(msg)
+    if not isinstance(policy, Mapping):
+        msg = f"A filter policy is a JSON object, got {type(policy).__name__}"
+        raise SetupError(msg)
+    if not policy:
+        msg = "A filter policy is not empty: pass filter_policy=None to receive every message"
+        raise SetupError(msg)
+    try:
+        # The compact UTF-8 form: the smallest text the policy can be sent as, independent of
+        # whether the JSON library of the environment pads or escapes.
+        size = len(
+            json.dumps(policy, separators=(",", ":"), ensure_ascii=False).encode()  # ruff: ignore[banned-api]
+        )
+    except (TypeError, ValueError) as exc:
+        msg = f"A filter policy is JSON-serializable: {exc}"
+        raise SetupError(msg) from exc
+    if size > MAX_FILTER_POLICY_BYTES:
+        msg = f"A filter policy is at most {MAX_FILTER_POLICY_BYTES} bytes of JSON, got {size}"
+        raise SetupError(msg)
+    wildcard_points = [0]
+    combinations, keys = _validate_filter_object(
+        policy,
+        "policy",
+        depth=1,
+        nested=scope == "MessageBody",
+        wildcard_points=wildcard_points,
+    )
+    if keys > MAX_FILTER_POLICY_KEYS:
+        msg = (
+            f"A filter policy has at most {MAX_FILTER_POLICY_KEYS} keys (leaf keys when "
+            f"nested), got {keys}"
+        )
+        raise SetupError(msg)
+    if combinations > MAX_FILTER_POLICY_COMBINATIONS:
+        msg = (
+            f"A filter policy has at most {MAX_FILTER_POLICY_COMBINATIONS} value combinations "
+            f"(the values of each key multiplied, times its nesting level), got {combinations}"
+        )
+        raise SetupError(msg)
+    if wildcard_points[0] > MAX_FILTER_WILDCARD_COMPLEXITY:
+        msg = (
+            f"The wildcards of a filter policy cost at most {MAX_FILTER_WILDCARD_COMPLEXITY} "
+            f"points, got {wildcard_points[0]}"
+        )
+        raise SetupError(msg)
+
+
+def _validate_filter_object(
+    obj: Mapping[str, Any],
+    path: str,
+    *,
+    depth: int,
+    nested: bool,
+    wildcard_points: list[int],
+) -> tuple[int, int]:
+    """Check one object of a policy; return its value combinations and leaf key count."""
+    if not obj:
+        raise _filter_error(path, "an object has at least one key")
+    branches = or_branches(obj)
+    combinations = 1
+    keys = 0
+    for key, rules in obj.items():
+        if branches is not None and key == "$or":
+            continue
+        where = f"{path}.{key}"
+        if isinstance(rules, Mapping):
+            if not nested:
+                raise _filter_error(
+                    where, "the MessageAttributes scope takes no nested policy"
+                )
+            inner_combinations, inner_keys = _validate_filter_object(
+                rules,
+                where,
+                depth=depth + 1,
+                nested=nested,
+                wildcard_points=wildcard_points,
+            )
+            combinations *= inner_combinations
+            keys += inner_keys
+            continue
+        _validate_filter_rules(key, rules, where, wildcard_points)
+        combinations *= len(rules) * depth
+        keys += 1
+    if branches is not None:
+        total = 0
+        widest = 0
+        for index, branch in enumerate(branches):
+            branch_combinations, branch_keys = _validate_filter_object(
+                branch,
+                f"{path}.$or[{index}]",
+                depth=depth,
+                nested=nested,
+                wildcard_points=wildcard_points,
+            )
+            total += branch_combinations
+            widest = max(widest, branch_keys)
+        combinations *= total
+        keys += widest
+    return combinations, keys
+
+
+def _validate_filter_rules(
+    key: str, rules: object, path: str, wildcard_points: list[int]
+) -> None:
+    if not isinstance(rules, list):
+        hint = ""
+        if key == "$or":
+            hint = " (`$or` is an operator only for an array of at least two objects)"
+        raise _filter_error(path, f"the value is an array of rules or an object{hint}")
+    if not rules:
+        raise _filter_error(path, "an array of rules is not empty")
+    try:
+        points = sum(_validate_filter_rule(rule, path) for rule in rules)
+    except SetupError as exc:
+        if key != "$or":
+            raise
+        msg = f"{exc} (`$or` is an operator only for an array of at least two objects)"
+        raise SetupError(msg) from exc
+    wildcard_points[0] += points * len(rules)
+
+
+def _validate_filter_rule(rule: object, path: str) -> int:
+    """Check one rule; return its wildcard points."""
+    if rule is None or isinstance(rule, (str, bool)) or _is_number(rule):
+        return 0
+    if not isinstance(rule, dict):
+        raise _filter_error(
+            path, "a rule is a string, a number, true, false, null or an operator"
+        )
+    if len(rule) != 1:
+        raise _filter_error(path, "an operator object has exactly one operator")
+    operator, argument = next(iter(rule.items()))
+    if operator in _STRING_OPERATORS:
+        if not isinstance(argument, str):
+            raise _filter_error(path, f"`{operator}` takes a string")
+    elif operator == "wildcard":
+        return _wildcard_points(argument, path)
+    elif operator == "exists":
+        if not isinstance(argument, bool):
+            raise _filter_error(path, "`exists` takes true or false")
+    elif operator == "anything-but":
+        return _validate_anything_but(argument, path)
+    elif operator == "numeric":
+        _validate_numeric(argument, path)
+    elif operator == "cidr":
+        _validate_cidr(argument, path)
+    else:
+        raise _filter_error(path, f"unknown operator {operator!r}")
+    return 0
+
+
+def _wildcard_points(pattern: object, path: str) -> int:
+    if not isinstance(pattern, str):
+        raise _filter_error(path, "`wildcard` takes a string")
+    stars = count_wildcards(pattern)
+    if stars > MAX_FILTER_WILDCARDS:
+        raise _filter_error(
+            path, f"a wildcard has at most {MAX_FILTER_WILDCARDS} `*`, got {stars}"
+        )
+    return 1 if stars <= 1 else 3 * stars
+
+
+def _validate_anything_but(argument: object, path: str) -> int:
+    if isinstance(argument, dict):
+        if len(argument) != 1:
+            raise _filter_error(
+                path, "`anything-but` takes one of prefix, suffix and wildcard"
+            )
+        operator, value = next(iter(argument.items()))
+        if operator == "wildcard":
+            return _wildcard_points(value, path)
+        if operator not in {"prefix", "suffix"} or not isinstance(value, str):
+            raise _filter_error(
+                path,
+                "`anything-but` takes a prefix, a suffix or a wildcard, each a string",
+            )
+        return 1
+    items = argument if isinstance(argument, list) else [argument]
+    if not items:
+        raise _filter_error(path, "`anything-but` takes at least one value")
+    for item in items:
+        if not isinstance(item, str) and not _is_number(item):
+            raise _filter_error(path, "`anything-but` takes strings or numbers")
+    return 1
+
+
+def _validate_numeric(terms: object, path: str) -> None:
+    if not isinstance(terms, list) or len(terms) not in {2, 4}:
+        raise _filter_error(
+            path, "`numeric` takes [operator, number] or [>|>=, number, <|<=, number]"
+        )
+    for operator, operand in zip(terms[0::2], terms[1::2], strict=True):
+        if operator not in _NUMERIC_OPERATORS:
+            raise _filter_error(path, f"unknown numeric operator {operator!r}")
+        _validate_numeric_operand(operand, path)
+    if len(terms) == 4:
+        if terms[0] not in {">", ">="} or terms[2] not in {"<", "<="}:
+            raise _filter_error(
+                path, "a numeric range is `>` or `>=` followed by `<` or `<=`"
+            )
+        if terms[1] >= terms[3]:
+            raise _filter_error(path, "the bottom of a numeric range is below its top")
+
+
+def _validate_numeric_operand(operand: Any, path: str) -> None:
+    if not _is_number(operand) or not math.isfinite(operand):
+        raise _filter_error(path, f"a numeric operand is a number, got {operand!r}")
+    if abs(operand) > MAX_FILTER_NUMERIC:
+        raise _filter_error(
+            path,
+            f"a numeric operand is within -{MAX_FILTER_NUMERIC} and {MAX_FILTER_NUMERIC}",
+        )
+    exponent = Decimal(repr(operand)).as_tuple().exponent
+    if isinstance(exponent, int) and -exponent > MAX_FILTER_NUMERIC_DECIMALS:
+        raise _filter_error(
+            path,
+            f"a numeric operand has at most {MAX_FILTER_NUMERIC_DECIMALS} decimal digits",
+        )
+
+
+def _validate_cidr(argument: object, path: str) -> None:
+    if not isinstance(argument, str):
+        raise _filter_error(path, "`cidr` takes a string")
+    if "/" not in argument:
+        raise _filter_error(
+            path, "`cidr` takes an address with a prefix length, like 10.0.0.0/24"
+        )
+    try:
+        ip_network(argument)
+    except ValueError as exc:
+        raise _filter_error(path, f"`cidr` takes an IPv4 or IPv6 block: {exc}") from exc

@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING, Any, cast, overload
 from uuid import uuid4
 
 from faststream._internal.testing.broker import TestBroker, change_producer
+from faststream.exceptions import SetupError
 from typing_extensions import override
 
+from faststream_sqs_sns._filter import matches
 from faststream_sqs_sns._transport import (
     BatchResult,
     OutgoingBatchEntry,
@@ -32,6 +34,7 @@ from faststream_sqs_sns.message import SqsRawMessage
 from faststream_sqs_sns.publisher.producer import SqsProducer
 from faststream_sqs_sns.publisher.usecase import SqsPublisher
 from faststream_sqs_sns.schemas import (
+    FilterPolicy,
     SnsTopic,
     SqsQueue,
     partition_for_region,
@@ -57,7 +60,7 @@ class TestSqsBroker(TestBroker[SqsBroker, Any], broker=SqsBroker):
 
     It routes the way SQS and SNS do. A queue publish reaches one subscriber of that queue,
     in turn; a topic publish reaches every queue subscribed to the topic (``topic=`` on a
-    subscriber); a queue read by ``get_one`` or iteration keeps what is published until it
+    subscriber) whose filter policy, if any, matches it with SNS semantics; a queue read by ``get_one`` or iteration keeps what is published until it
     is read. A publish AWS refuses (sizes, attribute names and count, FIFO fields, delays)
     raises the same ``SqsServiceError`` with AWS's error code. Settlement is recorded on the
     message; nothing is redelivered.
@@ -309,6 +312,7 @@ class InMemoryProducer(SqsProducer):
         ids: Sequence[str],
     ) -> None:
         by_queue: dict[str, list[SqsBaseSubscriber]] = defaultdict(list)
+        policies: dict[str, FilterPolicy | None] = {}
         if isinstance(target, SnsTopic):
             for sub in self.subscribers:
                 if _reaches(sub, target):
@@ -318,16 +322,33 @@ class InMemoryProducer(SqsProducer):
                             f"queue {sub.queue_name!r}"
                         )
                         raise SqsServiceError(msg, code="InvalidParameter")
-                    by_queue[sub.queue_name].append(sub)
+                    queue = sub.queue_name
+                    if queue in policies and policies[queue] != sub.filter_policy:
+                        # SNS keeps one subscription per queue and topic: whichever
+                        # subscriber starts last would win on AWS.
+                        msg = (
+                            f"Subscribers of queue {queue!r} declare different filter "
+                            f"policies for topic {target.topic_name!r}"
+                        )
+                        raise SetupError(msg)
+                    policies[queue] = sub.filter_policy
+                    by_queue[queue].append(sub)
         else:
             name = target.queue_name
             by_queue[name] = [s for s in self.subscribers if s.queue_name == name]
 
         for queue, consumers in by_queue.items():
             handlers = [s for s in consumers if s.calls]
-            received = list(
-                itertools.starmap(self.service.received, zip(messages, ids, strict=True))
-            )
+            pairs: Iterable[tuple[OutgoingMessage, str]] = zip(messages, ids, strict=True)
+            if (policy := policies.get(queue)) is not None:
+                pairs = [
+                    (m, i)
+                    for m, i in pairs
+                    if matches(policy.policy, policy.scope, m.body, m.attributes)
+                ]
+            received = list(itertools.starmap(self.service.received, pairs))
+            if not received:
+                continue
             if not handlers:
                 for r in received:
                     self.service.backlog[queue].put_nowait(r)
@@ -352,7 +373,8 @@ def _name(destination: "Destination") -> str:
     return destination.queue_name
 
 
-class InMemoryTransport:
+# One method per call of the ``Transport`` protocol: the count is the protocol's.
+class InMemoryTransport:  # ruff: ignore[too-many-public-methods]
     """A transport whose queues live in the test process.
 
     It serves what a subscriber started under the test broker calls: queue resolution, the
@@ -449,8 +471,18 @@ class InMemoryTransport:
         for _ in ():
             yield ""
 
-    async def subscribe_queue(self, topic_arn: str, queue_arn: str) -> str:
+    async def subscribe_queue(
+        self, topic_arn: str, queue_arn: str, attributes: Mapping[str, str]
+    ) -> str:
         return f"{topic_arn}:{uuid4()}"
+
+    async def get_subscription_attributes(self, subscription_arn: str) -> dict[str, str]:
+        # the subscriber's own filter policy routes topic publishes in process
+        return {"RawMessageDelivery": "true"}
+
+    async def set_subscription_attribute(
+        self, subscription_arn: str, name: str, value: str
+    ) -> None: ...
 
     async def publish(self, topic_arn: str, message: OutgoingMessage) -> SendResult:
         return SendResult(uuid4().hex)

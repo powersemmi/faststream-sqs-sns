@@ -65,6 +65,7 @@ class SqsBaseSubscriber(TasksMixin, SubscriberUsecase[Any]):
         "_taking",
         "_topic",
         "_url",
+        "filter_policy",
     )
 
     _outer_config: "SqsBrokerConfig"
@@ -80,6 +81,7 @@ class SqsBaseSubscriber(TasksMixin, SubscriberUsecase[Any]):
 
         self._queue = config.queue
         self._topic = config.topic
+        self.filter_policy = config.filter_policy
         self._flow = config.flow_control
         self._max_workers = config.max_workers
         self._settler: Settler | None = None
@@ -176,7 +178,7 @@ class SqsBaseSubscriber(TasksMixin, SubscriberUsecase[Any]):
         url = await config.resolver.queue_url(queue)
         if topic is not None and queue.declare:
             arn = await config.resolver.topic_arn(topic)
-            await subscribe_queue(transport, url, queue, topic, arn)
+            await subscribe_queue(transport, url, queue, topic, arn, self.filter_policy)
 
         if queue.visibility_timeout is None:
             attributes = await transport.get_queue_attributes(url, ["VisibilityTimeout"])
