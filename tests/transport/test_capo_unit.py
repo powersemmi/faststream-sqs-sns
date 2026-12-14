@@ -456,9 +456,11 @@ async def test_publish_shapes(transport: CapoTransport) -> None:
     assert dict(result.ok) == {"0": "m0"}
 
 
-async def test_subscribe_uses_raw_delivery(transport: CapoTransport) -> None:
+async def test_subscribe_passes_the_attributes(transport: CapoTransport) -> None:
     mock = patch_sns(transport, "subscribe", return_value={"subscription_arn": "sub"})
-    assert await transport.subscribe_queue("t", "q") == "sub"
+    assert (
+        await transport.subscribe_queue("t", "q", {"RawMessageDelivery": "true"}) == "sub"
+    )
     mock.assert_awaited_once_with(
         "t",
         "sqs",
@@ -466,6 +468,27 @@ async def test_subscribe_uses_raw_delivery(transport: CapoTransport) -> None:
         attributes={"RawMessageDelivery": "true"},
         return_subscription_arn=True,
     )
+    # no attributes: the key is not sent
+    await transport.subscribe_queue("t", "q", {})
+    mock.assert_awaited_with("t", "sqs", endpoint="q", return_subscription_arn=True)
+
+
+async def test_subscription_attribute_calls(transport: CapoTransport) -> None:
+    get = patch_sns(
+        transport,
+        "get_subscription_attributes",
+        return_value={"attributes": {"FilterPolicy": "{}"}},
+    )
+    put = patch_sns(transport, "set_subscription_attributes", return_value=None)
+
+    assert await transport.get_subscription_attributes("sub") == {"FilterPolicy": "{}"}
+    get.assert_awaited_once_with("sub")
+    await transport.set_subscription_attribute("sub", "FilterPolicy", "{}")
+    put.assert_awaited_once_with("sub", "FilterPolicy", attribute_value="{}")
+
+    # a response without the key reads as no attributes
+    get.return_value = {}
+    assert await transport.get_subscription_attributes("sub") == {}
 
 
 async def test_list_topic_arns_skips_entries_without_arn(

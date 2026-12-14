@@ -10,7 +10,8 @@ A subscriber is a channel at its queue name, with the SQS channel binding: `name
 `visibilityTimeout` when set, `receiveMessageWaitTime` and, for a queue with a redrive policy,
 the dead-letter queue and `maxReceiveCount`. A publisher of a queue has the same channel and an
 SQS operation binding. A publisher of a topic is a channel at the topic name with the description
-`SNS topic <name>`, and a subscriber with `topic=` names its topic in its description.
+`SNS topic <name>`, and a subscriber with `topic=` names its topic and its filter policy in its
+description.
 
 Serve the document in the browser:
 

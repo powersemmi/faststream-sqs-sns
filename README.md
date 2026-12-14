@@ -92,6 +92,25 @@ async def bill(order: dict[str, int]) -> None:
     logger.info("billing order %s", order["id"])
 ```
 
+## Filter policies
+
+A subscriber takes only part of a topic with an SNS subscription filter policy. SNS drops the
+rest before it reaches the queue, and `TestSqsBroker` applies the same matching rules:
+
+```python
+# a mapping is matched on the message attributes, that is the headers
+@broker.subscriber(
+    SqsQueue("orders", declare=True),
+    topic=SnsTopic("events", declare=True),
+    filter_policy={"kind": ["order"]},
+)
+async def orders(event: dict[str, dict[str, int]]) -> None: ...
+```
+
+`FilterPolicy(policy, scope="MessageBody")` matches the keys of a JSON body instead. The policy
+is checked against the SNS limits when the subscriber is created. At start it is set on the
+subscription, and a changed or removed policy updates a subscription that exists.
+
 ## Testing
 
 `TestSqsBroker` runs the service in process, with the limits of the real service:

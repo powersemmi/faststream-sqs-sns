@@ -128,7 +128,8 @@ def _service_error(exc: ClientError) -> SqsServiceError:
     )
 
 
-class AiobotocoreTransport:
+# One method per call of the ``Transport`` protocol: the count is the protocol's.
+class AiobotocoreTransport:  # ruff: ignore[too-many-public-methods]
     """``Transport`` over aiobotocore clients; the constructor does no I/O."""
 
     _sqs: "SQSClient"
@@ -415,18 +416,41 @@ class AiobotocoreTransport:
             if not token:
                 return
 
-    async def subscribe_queue(self, topic_arn: str, queue_arn: str) -> str:
+    async def subscribe_queue(
+        self, topic_arn: str, queue_arn: str, attributes: Mapping[str, str]
+    ) -> str:
+        request: dict[str, Any] = {
+            "TopicArn": topic_arn,
+            "Protocol": "sqs",
+            "Endpoint": queue_arn,
+            "ReturnSubscriptionArn": True,
+        }
+        if attributes:
+            request["Attributes"] = dict(attributes)
         try:
-            output = await self._sns.subscribe(
-                TopicArn=topic_arn,
-                Protocol="sqs",
-                Endpoint=queue_arn,
-                Attributes={"RawMessageDelivery": "true"},
-                ReturnSubscriptionArn=True,
-            )
+            output = await self._sns.subscribe(**request)
         except _RAISED as e:
             raise self._sns_error(e) from e
         return output["SubscriptionArn"]
+
+    async def get_subscription_attributes(self, subscription_arn: str) -> dict[str, str]:
+        try:
+            output = await self._sns.get_subscription_attributes(
+                SubscriptionArn=subscription_arn
+            )
+        except _RAISED as e:
+            raise self._sns_error(e) from e
+        return dict(output.get("Attributes") or {})
+
+    async def set_subscription_attribute(
+        self, subscription_arn: str, name: str, value: str
+    ) -> None:
+        try:
+            await self._sns.set_subscription_attributes(
+                SubscriptionArn=subscription_arn, AttributeName=name, AttributeValue=value
+            )
+        except _RAISED as e:
+            raise self._sns_error(e) from e
 
     async def publish(self, topic_arn: str, message: OutgoingMessage) -> SendResult:
         request: dict[str, Any] = {"TopicArn": topic_arn, "Message": message.body}

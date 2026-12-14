@@ -31,6 +31,8 @@
 
 ::: faststream_sqs_sns.RedrivePolicy
 
+::: faststream_sqs_sns.FilterPolicy
+
 ## Consuming
 
 ::: faststream_sqs_sns.FlowControl

@@ -6,7 +6,7 @@ from faststream._internal._compat import json_dumps, json_loads
 from faststream.exceptions import SetupError
 
 from faststream_sqs_sns.exceptions import SqsServiceError, TopicNotFoundError
-from faststream_sqs_sns.schemas import SnsTopic, SqsQueue, topic_arn
+from faststream_sqs_sns.schemas import FilterPolicy, SnsTopic, SqsQueue, topic_arn
 
 if TYPE_CHECKING:
     from faststream_sqs_sns._transport import Transport
@@ -14,6 +14,13 @@ if TYPE_CHECKING:
 __all__ = ("Resolver", "declare_queue", "declare_topic", "subscribe_queue")
 
 POLICY_VERSION = "2012-10-17"
+# The documented way to remove a subscription filter policy.
+NO_FILTER_POLICY = "{}"
+_RAW_DELIVERY = "RawMessageDelivery"
+_FILTER_POLICY = "FilterPolicy"
+_FILTER_POLICY_SCOPE = "FilterPolicyScope"
+# aiobotocore reports the wire code, capo the name of the modeled error.
+_INVALID_PARAMETER = frozenset({"InvalidParameter", "InvalidParameterException"})
 
 
 async def declare_queue(transport: "Transport", queue: SqsQueue) -> str:
@@ -64,12 +71,16 @@ async def subscribe_queue(
     queue: SqsQueue,
     topic: SnsTopic,
     topic_arn_: str,
+    filter_policy: FilterPolicy | None = None,
 ) -> None:
     """Let the topic send to the queue and subscribe the queue with raw delivery.
 
     The queue policy is merged, not replaced: one statement per topic is added unless an
     identical one exists. The read and the write are separate calls, so two processes adding
     different topics to one queue at the same moment can lose a statement.
+
+    The subscription carries the filter policy; an existing one is brought to the wanted
+    raw delivery, filter policy and scope, and loses a policy the subscriber no longer has.
     """
     if queue.fifo != topic.fifo:
         msg = (
@@ -98,7 +109,64 @@ async def subscribe_queue(
         await transport.set_queue_attributes(
             queue_url, {"Policy": json_dumps(policy).decode()}
         )
-    await transport.subscribe_queue(topic_arn_, queue_arn)
+    await _subscribe(transport, topic_arn_, queue_arn, filter_policy)
+
+
+async def _subscribe(
+    transport: "Transport",
+    topic_arn_: str,
+    queue_arn: str,
+    filter_policy: FilterPolicy | None,
+) -> str:
+    wanted = {_RAW_DELIVERY: "true"}
+    if filter_policy is not None:
+        wanted[_FILTER_POLICY_SCOPE] = filter_policy.scope
+        wanted[_FILTER_POLICY] = filter_policy.document
+    try:
+        # A new subscription is created with its policy in this one call, so the queue never
+        # receives what the policy would drop.
+        arn = await transport.subscribe_queue(topic_arn_, queue_arn, wanted)
+    except SqsServiceError as e:
+        if e.code not in _INVALID_PARAMETER or "already exists" not in str(e):
+            raise
+        # Subscribed already with other attributes: without attributes, SNS returns that
+        # subscription as it is.
+        arn = await transport.subscribe_queue(topic_arn_, queue_arn, {})
+    else:
+        if filter_policy is not None:
+            # SNS compared every wanted attribute: the subscription is as wanted.
+            return arn
+    await _update_subscription(transport, arn, filter_policy)
+    return arn
+
+
+async def _update_subscription(
+    transport: "Transport", arn: str, filter_policy: FilterPolicy | None
+) -> None:
+    current = await transport.get_subscription_attributes(arn)
+    if current.get(_RAW_DELIVERY) != "true":
+        await transport.set_subscription_attribute(arn, _RAW_DELIVERY, "true")
+    document = current.get(_FILTER_POLICY) or NO_FILTER_POLICY
+    if filter_policy is None:
+        if json_loads(document):
+            await transport.set_subscription_attribute(
+                arn, _FILTER_POLICY, NO_FILTER_POLICY
+            )
+        return
+
+    changes: list[tuple[str, str]] = []
+    if json_loads(document) != filter_policy.policy:
+        changes.append((_FILTER_POLICY, filter_policy.document))
+    if current.get(_FILTER_POLICY_SCOPE, "MessageAttributes") != filter_policy.scope:
+        # SNS checks the policy in force against a new scope: a nested body policy needs the
+        # body scope first, and the attributes scope needs a flat policy first.
+        scope = (_FILTER_POLICY_SCOPE, filter_policy.scope)
+        if filter_policy.scope == "MessageBody":
+            changes.insert(0, scope)
+        else:
+            changes.append(scope)
+    for name, value in changes:
+        await transport.set_subscription_attribute(arn, name, value)
 
 
 class Resolver:

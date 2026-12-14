@@ -157,7 +157,8 @@ def _batch_result(output: Mapping[str, Any], *, with_message_id: bool) -> BatchR
     return BatchResult(ok, failed)
 
 
-class CapoTransport:
+# One method per call of the ``Transport`` protocol: the count is the protocol's.
+class CapoTransport:  # ruff: ignore[too-many-public-methods]
     """``Transport`` over capo-sqs and capo-sns.
 
     The constructor records configuration only; ``open()`` builds and enters both clients.
@@ -412,18 +413,40 @@ class CapoTransport:
         except _SNS_CAUGHT as e:
             _raise_sns(e)
 
-    async def subscribe_queue(self, topic_arn: str, queue_arn: str) -> str:
+    async def subscribe_queue(
+        self, topic_arn: str, queue_arn: str, attributes: Mapping[str, str]
+    ) -> str:
+        kwargs: dict[str, Any] = {}
+        if attributes:
+            kwargs["attributes"] = dict(attributes)
         try:
             out = await self._t().subscribe(
                 topic_arn,
                 "sqs",
                 endpoint=queue_arn,
-                attributes={"RawMessageDelivery": "true"},
                 return_subscription_arn=True,
+                **kwargs,
             )
         except _SNS_CAUGHT as e:
             _raise_sns(e)
         return out.get("subscription_arn", "")
+
+    async def get_subscription_attributes(self, subscription_arn: str) -> dict[str, str]:
+        try:
+            out = await self._t().get_subscription_attributes(subscription_arn)
+        except _SNS_CAUGHT as e:
+            _raise_sns(e)
+        return dict(out.get("attributes") or {})
+
+    async def set_subscription_attribute(
+        self, subscription_arn: str, name: str, value: str
+    ) -> None:
+        try:
+            await self._t().set_subscription_attributes(
+                subscription_arn, name, attribute_value=value
+            )
+        except _SNS_CAUGHT as e:
+            _raise_sns(e)
 
     async def publish(self, topic_arn: str, message: OutgoingMessage) -> SendResult:
         kwargs: dict[str, Any] = {}

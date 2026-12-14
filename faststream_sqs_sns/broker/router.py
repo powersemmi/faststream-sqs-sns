@@ -1,4 +1,4 @@
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from faststream._internal.broker.router import (
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from faststream._internal.parser import CodecProto
     from faststream._internal.types import BrokerMiddleware, CustomCallable
 
-    from faststream_sqs_sns.schemas import SnsTopic, SqsQueue
+    from faststream_sqs_sns.schemas import FilterPolicy, SnsTopic, SqsQueue
     from faststream_sqs_sns.subscriber.settler import FlowControl
 
 
@@ -60,6 +60,7 @@ class SqsRoute(SubscriberRoute):
         queue: "str | SqsQueue",
         *,
         topic: "str | SnsTopic | None" = None,
+        filter_policy: "FilterPolicy | Mapping[str, Any] | None" = None,
         batch: bool = False,
         publishers: Iterable[SqsPublisher] = (),
         flow_control: Optional["FlowControl"] = None,
@@ -82,6 +83,7 @@ class SqsRoute(SubscriberRoute):
             batch=batch,
             persistent=persistent,
             topic=topic,
+            filter_policy=filter_policy,
             flow_control=flow_control,
             ack_policy=ack_policy,
             no_reply=no_reply,

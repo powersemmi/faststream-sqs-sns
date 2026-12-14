@@ -83,7 +83,15 @@ class SqsSubscriberSpecification(
         described = super().description
         if described is not None or self.topic is None:
             return described
-        return f"Reads queue `{self.queue}`, subscribed to SNS topic `{self.topic}`."
+        text = f"Reads queue `{self.queue}`, subscribed to SNS topic `{self.topic}`"
+        policy = self.config.filter_policy
+        if policy is None:
+            return text + "."
+        # AsyncAPI has no SNS binding to carry the policy: the description names it.
+        scope = (
+            "the message body" if policy.scope == "MessageBody" else "message attributes"
+        )
+        return f"{text} with the filter policy `{policy.document}` on {scope}."
 
     def get_schema(self) -> dict[str, SubscriberSpec]:
         payloads = self.get_payloads()

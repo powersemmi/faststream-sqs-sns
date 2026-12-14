@@ -10,7 +10,7 @@ from faststream_sqs_sns.annotations import SqsMessage
 from faststream_sqs_sns.broker.core import SqsBroker
 from faststream_sqs_sns.broker.router import SqsPublisher, SqsRoute, SqsRouter
 from faststream_sqs_sns.response import SqsResponse
-from faststream_sqs_sns.schemas import RedrivePolicy, SnsTopic, SqsQueue
+from faststream_sqs_sns.schemas import FilterPolicy, RedrivePolicy, SnsTopic, SqsQueue
 from faststream_sqs_sns.security import AwsSecurity
 from faststream_sqs_sns.subscriber.settler import FlowControl
 
@@ -22,6 +22,7 @@ __all__ = (
     "AiobotocoreSqsBroker",
     "AwsSecurity",
     "CapoSqsBroker",
+    "FilterPolicy",
     "FlowControl",
     "RedrivePolicy",
     "SnsTopic",
