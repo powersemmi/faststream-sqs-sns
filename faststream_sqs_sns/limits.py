@@ -74,6 +74,9 @@ MAX_ATTRIBUTE_NAME = 256
 MAX_FILTER_POLICY_KEYS = 5
 MAX_FILTER_POLICY_COMBINATIONS = 150
 MAX_FILTER_POLICY_BYTES = 262_144
+# The numeric bounds are the documented ones. SNS may accept a wider range or more decimals,
+# but a policy kept within the documented limits behaves the same on every SNS deployment and
+# in the test broker, so a wider value is refused at setup rather than left to chance.
 MAX_FILTER_NUMERIC = 1_000_000_000
 MAX_FILTER_NUMERIC_DECIMALS = 5
 MAX_FILTER_WILDCARDS = 3
