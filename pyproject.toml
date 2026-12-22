@@ -34,8 +34,8 @@ dependencies = [
 [project.optional-dependencies]
 # capo and zapros break their API on minor releases: each is pinned to one minor line
 capo = [
-    "capo-sqs>=0.19,<0.20",
-    "capo-sns>=0.20,<0.21",
+    "capo-sqs>=0.19,<0.22",
+    "capo-sns>=0.20,<0.23",
     "zapros>=0.27,<0.28",
 ]
 aiobotocore = ["aiobotocore>=3.10,<4"]
@@ -54,7 +54,7 @@ module-name = "faststream_sqs_sns"
 
 [dependency-groups]
 lint = [
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "mypy==2.4.1",
     "codespell==2.4.3",
     "types-aiobotocore-sqs>=3.10",
